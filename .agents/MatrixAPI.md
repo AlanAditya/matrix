@@ -138,7 +138,9 @@ Note: `matrix::max(a, b)` / `matrix::min(a, b)` (static, two-matrix elementwise)
 
 | Method | Purpose |
 |---|---|
-| `dot(b, transposeB=false)` | Matrix multiply / batched matmul entry point. |
+| `dot(b, transposeB=false, use_gemm=true)` | Matrix multiply / batched matmul entry point. Two 2D float / half / bfloat matrices of one dtype go through `GemmPrimitive` → `gemm`; batched, other dtypes, or `use_gemm=false` take `DotPrimitive`. |
+| `gemm(b, result, device)` | C = A · B for 2D operands with any strides. Metal: GEMV / split-K / 32x32 tile routing over `ComputeShaders/GEMM.metal`; CPU: a strided row loop with float sums. |
+| `gemm_prev(b, result)` | Metal only: the previous GEMM version (`ComputeShaders/GEMM_prev.metal`), kept for comparison. |
 | `dot_cpu(b_transposed, result)` / `batched_dot_cpu(b_transposed, result)` | CPU backends (single and batched). |
 | `dot_gpu(b_transposed, result)` / `batched_dot_gpu(b_transposed, result)` | GPU backends (single and batched). |
 

@@ -983,7 +983,9 @@ public:
     static std::function<matrix(const std::vector<matrix>&)> laplacian(std::function<matrix(std::vector<matrix>)> fn, std::vector<int> argnums = {});
     static std::vector<matrix> build_grad_graph(std::vector<matrix>& output_nodes, std::vector<matrix>& sample_input_nodes);
     // Add this inside the matrix class
-    matrix dot(const matrix& b, bool transposeB = false, bool use_gemm = false);
+    // Two 2D float / half / bfloat matrices of one dtype go through gemm (GemmPrimitive) unless use_gemm is false;
+    // batched and other dtypes take the DotPrimitive path.
+    matrix dot(const matrix& b, bool transposeB = false, bool use_gemm = true);
     void gemm(matrix& b, matrix& result, ExecutionDevice exec_device);
     void gemm_prev(matrix& b, matrix& result);   // Metal only: the prev GEMM version (GEMM_prev.metal), for comparison
 

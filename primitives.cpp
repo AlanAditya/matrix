@@ -5751,11 +5751,11 @@ public:
 
     std::vector<matrix> vjp(matrix& grad_out) override {
         // Y = A @ B  =>  dA = dY @ B^T,  dB = A^T @ dY  (transposes are free views)
-        return { grad_out.dot(b.T(), false, true), a.T().dot(grad_out, false, true) };
+        return { grad_out.dot(b.T()), a.T().dot(grad_out) };
     }
 
     matrix jvp(std::vector<matrix>& tangents) override {
-        return tangents[0].dot(b, false, true) + a.dot(tangents[1], false, true);
+        return tangents[0].dot(b) + a.dot(tangents[1]);
     }
 
     // Converts dirty=true into evaluated=false along every path leading to a dirty node,

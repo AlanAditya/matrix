@@ -7089,9 +7089,9 @@ void matrix::exp(matrix& output, ExecutionDevice exec_device) {
 
 matrix matrix::dot(const matrix& b, bool transposeB, bool use_gemm) {
     assert(this->dims >= 2 && b.dims >= 2 && "matrix::dot requires both matrices to be at least 2D");
-    if (use_gemm) {
-        assert(dims == 2 && b.dims == 2 && type == b.type && "gemm path takes two 2D matrices of one dtype");
-        matrix b_kn = transposeB ? b.T() : b;   // col_tiled_matmul reads B as [K, N] through its strides
+    const bool gemm_dtype = type == dtype::Float || type == dtype::Float16 || type == dtype::BFloat16;
+    if (use_gemm && dims == 2 && b.dims == 2 && type == b.type && gemm_dtype) {
+        matrix b_kn = transposeB ? b.T() : b;   // gemm reads B as [K, N] through its strides
         assert(shape()[1] == b_kn.shape()[0] && "dot: inner dimensions differ");
         matrix result(2, type);
         result.shape()[0] = shape()[0];
@@ -7455,16 +7455,21 @@ void matrix::gemm(matrix& b, matrix& result, ExecutionDevice exec_device) {
     const size_m* sa = strides();
     const size_m* sb = b.strides();
     const size_m* sc = result.strides();
+    // Row of C at a time, walking B's rows (contiguous for a row-major B); float sums for half / bfloat, like the GPU
     dispatch_type(type, result.buffer, [&](auto* C) {
         using T = std::decay_t<decltype(*C)>;
+        using Acc = std::conditional_t<std::is_integral_v<T>, T, float>;
         const T* A = (const T*)buffer;
         const T* B = (const T*)b.buffer;
+        std::unique_ptr<Acc[]> row(new Acc[M]);   // not std::vector: vector<bool> has no element references
         for (int n = 0; n < N; n++) {
-            for (int m = 0; m < M; m++) {
-                T sum = 0;
-                for (int k = 0; k < K; k++) sum += A[n * sa[0] + k * sa[1]] * B[k * sb[0] + m * sb[1]];
-                C[n * sc[0] + m * sc[1]] = sum;
+            std::fill(row.get(), row.get() + M, Acc(0));
+            for (int k = 0; k < K; k++) {
+                const Acc a = Acc(A[n * sa[0] + k * sa[1]]);
+                const T* Bk = B + k * sb[0];
+                for (int m = 0; m < M; m++) row[m] += a * Acc(Bk[m * sb[1]]);
             }
+            for (int m = 0; m < M; m++) C[n * sc[0] + m * sc[1]] = T(row[m]);
         }
     });
 }
