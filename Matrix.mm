@@ -160,7 +160,7 @@ void broadcast_shapes(const array_descriptor &arr_desc1,
                       const array_descriptor &arr_desc2,
                       array_descriptor &out_shape,
                       BroadcastDescriptor *new_desc1,
-                      BroadcastDescriptor *new_desc2, int dim1, int dim2) {
+                      BroadcastDescriptor *new_desc2, int dim1, int dim2, int skip_axis, size_m skip_len) {
     int out_dim = std::max(dim1, dim2);
     
     if (out_dim > SBO_MAX_DIMS) {
@@ -198,6 +198,10 @@ void broadcast_shapes(const array_descriptor &arr_desc1,
     memcpy(new_desc2->shape() + (out_dim - dim2), shape2, dim2 * sizeof(size_m));
     
     for (int i = 0; i < out_dim; i++) {
+        if (out_dim - i - 1 == skip_axis) {
+            shape_out[skip_axis] = skip_len;
+            continue;
+        }
         // dims - i-1 < 0
         if (dim1 < i + 1) {
             new_desc1->shape()[out_dim - i - 1] = shape2[dim2 - i - 1];
@@ -15996,111 +16000,135 @@ matrix matrix::cross(const matrix& a, const matrix& b, int axis) {
     matrix rhs = b;
     
     uint32_t out_dims = fmax(a.dims, b.dims);
-    dtype lhs_out_type = promote_types(lhs.type, dtype::Float16);
-    dtype rhs_out_type = promote_types(rhs.type, dtype::Float16);
-    dtype out_type= promote_types(lhs_out_type, rhs_out_type);
+    dtype out_type = promote_types(lhs.type, rhs.type);   // as MLX linalg::cross: ints stay ints, complex works
     
     matrix result(out_dims, out_type);
-    (axis < 0) ? axis += out_dims : axis;
-    
+    if (axis < 0) axis += out_dims;
+    if (axis < 0 || axis >= (int)out_dims) throw std::invalid_argument("cross: axis out of range");
 
-    if (axis != out_dims-1) {
-        int a_axis = axis - (out_dims - lhs.dims);
-        if (a_axis < 0) lhs = lhs.unsqueeze(0, -a_axis); a_axis=0;
-        std::vector<size_m> new_axis_a(lhs.dims, 0);
-        int index = 0;
-        for (int i = 0; i < lhs.dims; i++) {
-            if (i==a_axis) {
-                index++;
-            }
-            new_axis_a[i] = index;
-            index++;
-        }
-        new_axis_a[lhs.dims-1] = a_axis;
-        lhs = lhs.transpose(new_axis_a);
-        
-        int b_axis = axis - (out_dims - rhs.dims);
-        if (b_axis < 0) { rhs = rhs.unsqueeze(0, -b_axis); b_axis = 0; }
-        std::vector<size_m> new_axis_b(rhs.dims, 0);
-        index = 0;
-        for (int i = 0; i < rhs.dims; i++) {
-            if (i==b_axis) {
-                index++;
-            }
-            new_axis_b[i] = index;
-            index++;
-        }
-        new_axis_b[rhs.dims-1] = b_axis;
-        rhs = rhs.transpose(new_axis_b);
+    // As MLX: each vector axis is 2 or 3 long and is never padded; the kernels drop a size-2 side's terms.
+    // Shapes align from the right, so an input's vector axis is axis - (out_dims - dims).
+    for (const matrix* m : {&lhs, &rhs}) {
+        int ax = axis - (int)(out_dims - m->dims);
+        size_m n = ax >= 0 ? m->shape()[ax] : 0;
+        if (n != 2 && n != 3) throw std::invalid_argument("cross: the vector axis must have size 2 or 3");
     }
     
-    lhs = (lhs.shape()[lhs.dims-1] == 2) ? lhs.pad(0, 1, -1, matrix::scalar(0)) : lhs;
-    rhs = (rhs.shape()[rhs.dims-1] == 2) ? rhs.pad(0, 1, -1, matrix::scalar(0)) : rhs;
-    
-    bool lhs_axis_contig = (lhs.strides()[lhs.dims - 1] == 1);
-    bool rhs_axis_contig = (rhs.strides()[rhs.dims - 1] == 1);
-    
-    lhs = (!lhs_axis_contig || out_type != lhs.type) ? lhs.astype(out_type, true): lhs;
-    rhs = (!rhs_axis_contig || out_type != rhs.type) ? rhs.astype(out_type, true): rhs;
+    // The kernels read the vector axes by stride, so only a dtype change copies
+    if (lhs.type != out_type) lhs = lhs.astype(out_type, true);
+    if (rhs.type != out_type) rhs = rhs.astype(out_type, true);
 
+    const int a_axis = axis - (int)(out_dims - lhs.dims), b_axis = axis - (int)(out_dims - rhs.dims);
     auto primit = new CrossPrimitive(lhs, rhs);
+    primit->axis = axis;
+    primit->cross_case = (lhs.shape()[a_axis] == 3) | ((rhs.shape()[b_axis] == 3) << 1);
     primit->desc_a = BroadcastDescriptor::create(result.dims);
     primit->desc_b = BroadcastDescriptor::create(result.dims);
+    // The vector axes (2 or 3 long) don't broadcast: the output's is 3
     broadcast_shapes(lhs.array_desc, rhs.array_desc, result.array_desc,
-                     primit->desc_a, primit->desc_b, lhs.dims, rhs.dims);
+                     primit->desc_a, primit->desc_b, lhs.dims, rhs.dims, axis, 3);
+    primit->vstride[0] = lhs.strides()[a_axis];
+    primit->vstride[1] = rhs.strides()[b_axis];
+    primit->vstride[2] = result.strides()[axis];
+    // The vector axis is left out (and splits the collapse), so each collapsed index is one vector
     primit->collapsed_dims_3 = collapse_dims_reduce(
         primit->desc_a->shape(),
         primit->desc_a->strides(result.dims),
         primit->desc_b->strides(result.dims),
-        result.strides(), result.dims, result.dims-1, false, UINT32_MAX);
+        result.strides(), result.dims, axis, false, UINT32_MAX);
     result.total_size = result.accumul(0, result.dims);
     result.tape = primit;
-    
-    if (axis != out_dims-1) {
-        std::vector<size_m> new_axis_r(out_dims, 0);
-        int index = 0;
-        for (int i = 0; i < result.dims; i++) {
-            if (i==axis) {
-                continue;
-            }
-            new_axis_r[i] = index;
-            index++;
-        }
-        new_axis_r[axis] = result.dims-1;
-        result = result.transpose(new_axis_r);
-    }
-    
     return result;
-
 }
 
 void matrix::cross_cpu_brodcasted(matrix &other, matrix &result) {
     CrossPrimitive* primit = static_cast<CrossPrimitive*>(result.tape);
     auto& collapsed_dims = primit->collapsed_dims_3;
     
-    float* src_a = (float*)buffer;
-    float* src_b = (float*)other.buffer;
-    float* dst = (float*)result.buffer;
-    
-    size_t count = result.total_size / 3;
-    for (size_t i = 0; i < count; ++i) {
-        size_t rem = i;
-        size_t idx_a = 0;
-        size_t idx_b = 0;
-        size_t idx_r = 0;
-        
-        for (int d = collapsed_dims.out_dims - 1; d >= 0; --d) {
-            size_t mod = rem % collapsed_dims.shape[d];
-            idx_a += mod * collapsed_dims.stridesA[d];
-            idx_b += mod * collapsed_dims.stridesB[d];
-            idx_r += mod * collapsed_dims.stridesC[d];
-            rem /= collapsed_dims.shape[d];
+    // a, b and result share the promoted dtype (cross casts both inputs to it)
+    auto cross_cpu = [&](auto* out) {
+        using T = std::decay_t<decltype(*out)>;
+        // __restrict: the output never overlaps the inputs, so stores don't force reloads
+        T* __restrict dst = out;
+        const T* __restrict src_a = (const T*)buffer;
+        const T* __restrict src_b = (const T*)other.buffer;
+
+        const size_m va = primit->vstride[0], vb = primit->vstride[1], vr = primit->vstride[2];
+
+        // MLX's four cases, picked once: a size-2 side has no third component, so its terms drop out
+        auto run = [&](auto case_k) {
+            constexpr int K = decltype(case_k)::value;
+            // always_inline: -O0 would otherwise make this a call per vector. By-value captures: copies
+            // that no store through dst can alias, so they stay in registers (char-type T aliases anything)
+            auto cross_at = [dst, src_a, src_b, va, vb, vr](size_t ia, size_t ib, size_t ir) __attribute__((always_inline)) {
+                const T a0 = src_a[ia], a1 = src_a[ia + va], b0 = src_b[ib], b1 = src_b[ib + vb];
+                if constexpr (K == 3) {
+                    const T a2 = src_a[ia + 2*va], b2 = src_b[ib + 2*vb];
+                    dst[ir]      = T(a1 * b2 - a2 * b1);
+                    dst[ir + vr] = T(a2 * b0 - a0 * b2);
+                } else if constexpr (K == 1) {
+                    const T a2 = src_a[ia + 2*va];
+                    dst[ir]      = T(T(0) - a2 * b1);
+                    dst[ir + vr] = T(a2 * b0);
+                } else if constexpr (K == 2) {
+                    const T b2 = src_b[ib + 2*vb];
+                    dst[ir]      = T(a1 * b2);
+                    dst[ir + vr] = T(T(0) - a0 * b2);
+                } else {
+                    dst[ir] = dst[ir + vr] = T(0);
+                }
+                dst[ir + 2*vr] = T(a0 * b1 - a1 * b0);
+            };
+            // One vector per collapsed index; the vector axes are read with va / vb / vr
+            const size_m* sh = collapsed_dims.shape;
+            const size_m* sa = collapsed_dims.stridesA;
+            const size_m* sb = collapsed_dims.stridesB;
+            const size_m* sr = collapsed_dims.stridesC;
+            const int cdims = collapsed_dims.out_dims;
+            if (cdims == 0) {
+                cross_at(0, 0, 0);   // one vector: the collapse drops size-1 outer dims, so [3], [1, 3], ... land here
+            } else if (cdims == 1) {
+                for (size_m i = 0; i < sh[0]; i++)
+                    cross_at(i * sa[0], i * sb[0], i * sr[0]);
+            } else if (cdims == 2) {
+                for (size_m i = 0; i < sh[0]; i++)
+                    for (size_m j = 0; j < sh[1]; j++)
+                        cross_at(i * sa[0] + j * sa[1], i * sb[0] + j * sb[1], i * sr[0] + j * sr[1]);
+            } else if (cdims == 3) {
+                for (size_m i = 0; i < sh[0]; i++)
+                    for (size_m j = 0; j < sh[1]; j++)
+                        for (size_m k = 0; k < sh[2]; k++)
+                            cross_at(i * sa[0] + j * sa[1] + k * sa[2], i * sb[0] + j * sb[1] + k * sb[2], i * sr[0] + j * sr[1] + k * sr[2]);
+            } else {
+                // div/mod only once per outer index, over the leading cdims - 3 dims
+                const int o_dims = cdims - 3;
+                size_m outer = 1;
+                for (int d = 0; d < o_dims; d++) outer *= sh[d];
+                for (size_m o = 0; o < outer; o++) {
+                    size_t ba = 0, bb = 0, br = 0;
+                    size_m rem = o;
+                    for (int d = o_dims - 1; d >= 0; d--) {
+                        size_m idx = rem % sh[d];
+                        ba += idx * sa[d]; bb += idx * sb[d]; br += idx * sr[d];
+                        rem /= sh[d];
+                    }
+                    for (size_m i = 0; i < sh[o_dims]; i++)
+                        for (size_m j = 0; j < sh[o_dims + 1]; j++)
+                            for (size_m k = 0; k < sh[o_dims + 2]; k++)
+                                cross_at(ba + i * sa[o_dims] + j * sa[o_dims + 1] + k * sa[o_dims + 2],
+                                         bb + i * sb[o_dims] + j * sb[o_dims + 1] + k * sb[o_dims + 2],
+                                         br + i * sr[o_dims] + j * sr[o_dims + 1] + k * sr[o_dims + 2]);
+                }
+            }
+        };
+        switch (primit->cross_case) {
+            case 3: run(std::integral_constant<int, 3>{}); break;
+            case 2: run(std::integral_constant<int, 2>{}); break;
+            case 1: run(std::integral_constant<int, 1>{}); break;
+            default: run(std::integral_constant<int, 0>{}); break;
         }
-        
-        dst[idx_r]   = src_a[idx_a+1] * src_b[idx_b+2] - src_a[idx_a+2] * src_b[idx_b+1];
-        dst[idx_r+1] = src_a[idx_a+2] * src_b[idx_b]   - src_a[idx_a]   * src_b[idx_b+2];
-        dst[idx_r+2] = src_a[idx_a]   * src_b[idx_b+1] - src_a[idx_a+1] * src_b[idx_b];
-    }
+    };
+    dispatch_any_type(result.type, result.buffer, cross_cpu);
 }
 
 void matrix::cross_gpu_brodcasted(matrix &other, matrix &result) {
@@ -16118,48 +16146,39 @@ void matrix::cross_gpu_brodcasted(matrix &other, matrix &result) {
     [commandEncoder setBytes:collapsed_dims.stridesA length:sizeof(size_m)*10 atIndex:4];
     [commandEncoder setBytes:collapsed_dims.stridesB length:sizeof(size_m)*10 atIndex:5];
     
+    [commandEncoder setBytes:primit->vstride length:sizeof(primit->vstride) atIndex:9];
+
     int typeCode = (int)type;
-    int dimSpecialiation = collapsed_dims.out_dims;
-    
-    if (dimSpecialiation == 1) {
-        dimSpecialiation = 0;
-    } else if (dimSpecialiation == 2) {
-        dimSpecialiation = 1;
-    } else if (dimSpecialiation == 3) {
-        dimSpecialiation = 2;
-    } else {
-        dimSpecialiation = 3;
-        [commandEncoder setBytes:&collapsed_dims.out_dims length:sizeof(int) atIndex:6];
-    }
-    
-    if (!GlobalGPUManager.BrodcastedCrossInit[typeCode][dimSpecialiation]) {
-        GlobalGPUManager.initBrodcastedCrossInit(typeCode, dimSpecialiation);
-    }
-    [commandEncoder setComputePipelineState:GlobalGPUManager.BrodcastedCrossComputeState[typeCode][dimSpecialiation]];
-    
-    NSUInteger max_threads = [GlobalGPUManager.BrodcastedCrossComputeState[typeCode][dimSpecialiation] maxTotalThreadsPerThreadgroup];
+    const uint32_t cdims = collapsed_dims.out_dims;
+    const size_m* sh = collapsed_dims.shape;
+    // Kernels 0-2 are the 1D/2D/3D ones (a single vector, cdims == 0, runs the 1D kernel on gid 0); 3 is ND
+    int dimSpecialiation = cdims > 3 ? 3 : (cdims == 0 ? 0 : (int)cdims - 1);
     MTLSize _dispatchExecutionSize;
-    if (dimSpecialiation == 0) {
-        _dispatchExecutionSize = MTLSizeMake(collapsed_dims.shape[0], 1, 1);
-    } else if (dimSpecialiation == 1) {
-        _dispatchExecutionSize = MTLSizeMake(collapsed_dims.shape[1], collapsed_dims.shape[0], 1);
-    } else if (dimSpecialiation == 2) {
-        _dispatchExecutionSize = MTLSizeMake(collapsed_dims.shape[2], collapsed_dims.shape[1], collapsed_dims.shape[0]);
+    if (cdims == 0) {
+        _dispatchExecutionSize = MTLSizeMake(1, 1, 1);
+    } else if (cdims == 1) {
+        _dispatchExecutionSize = MTLSizeMake(sh[0], 1, 1);
+    } else if (cdims == 2) {
+        _dispatchExecutionSize = MTLSizeMake(sh[1], sh[0], 1);
+    } else if (cdims == 3) {
+        _dispatchExecutionSize = MTLSizeMake(sh[2], sh[1], sh[0]);
     } else {
-        _dispatchExecutionSize = MTLSizeMake(result.total_size / 3, 1, 1);
+        // x, y walk the two innermost dims; z folds the rest, so only gid.z is split with div/mod
+        [commandEncoder setBytes:&cdims length:sizeof(int) atIndex:6];
+        [commandEncoder setBytes:sh length:sizeof(size_m) * cdims atIndex:7];
+        size_m outer = 1;
+        for (uint32_t i = 0; i < cdims - 2; i++) outer *= sh[i];
+        _dispatchExecutionSize = MTLSizeMake(sh[cdims - 1], sh[cdims - 2], outer);
     }
     
-    NSUInteger threadsPerGrid = _dispatchExecutionSize.width * _dispatchExecutionSize.height * _dispatchExecutionSize.depth;
-    NSUInteger w = MIN(max_threads, threadsPerGrid);
-    MTLSize _threadsPerThreadgroup = MTLSizeMake(w, 1, 1);
-    if (dimSpecialiation == 1) {
-        _threadsPerThreadgroup = MTLSizeMake(1, 1, 1);
-    } else if (dimSpecialiation == 2) {
-        _threadsPerThreadgroup = MTLSizeMake(1, 1, 1);
+    const int crossCase = primit->cross_case;   // compiled into the pipeline (function constant)
+    if (!GlobalGPUManager.BrodcastedCrossInit[typeCode][dimSpecialiation][crossCase]) {
+        GlobalGPUManager.initBrodcastedCrossInit(typeCode, dimSpecialiation, crossCase);
     }
-    
-    if (threadsPerGrid > 0) {
-        [commandEncoder dispatchThreads:_dispatchExecutionSize threadsPerThreadgroup:_threadsPerThreadgroup];
+    id<MTLComputePipelineState> pipeline = GlobalGPUManager.BrodcastedCrossComputeState[typeCode][dimSpecialiation][crossCase];
+    [commandEncoder setComputePipelineState:pipeline];
+    if (result.total_size > 0) {
+        [commandEncoder dispatchThreads:_dispatchExecutionSize threadsPerThreadgroup:threadgroup_for_grid(_dispatchExecutionSize, pipeline.maxTotalThreadsPerThreadgroup)];
     }
 }
 

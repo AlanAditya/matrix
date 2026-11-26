@@ -6309,7 +6309,10 @@ public:
     BroadcastDescriptor* desc_a = nullptr;
     BroadcastDescriptor* desc_b = nullptr;
     CollapsedDims_3 collapsed_dims_3;
-    
+    int axis = 0;         // the vector axis, in the output's dims
+    int cross_case = 3;   // which sides are 3-vectors (the others are 2): bit 0 for a, bit 1 for b
+    size_m vstride[3] = {1, 1, 1};   // a's, b's and the output's vector-axis strides
+
     ~CrossPrimitive() {
         if (desc_a) BroadcastDescriptor::destroy(desc_a);
         if (desc_b) BroadcastDescriptor::destroy(desc_b);
@@ -6384,11 +6387,15 @@ public:
     std::vector<matrix> vjp(matrix& grad_out) override {
         // grad_a = b x grad_out
         // grad_b = grad_out x a
-        return {matrix::cross(b, grad_out, -1), matrix::cross(grad_out, a, -1)};
+        // cross always gives 3 components: a size-2 side takes the first two; then sum over the dims x was broadcast along
+        auto fit = [&](const matrix& g, const matrix& x, bool is3) {
+            return (is3 ? g : g.slice(R(0, 2), axis)).unbroadcast_shape(x.shape(), x.dims);
+        };
+        return {fit(matrix::cross(b, grad_out, axis), a, cross_case & 1), fit(matrix::cross(grad_out, a, axis), b, cross_case & 2)};
     }
     matrix jvp(std::vector<matrix>& tangents) override {
         // d(a x b) = da x b + a x db
-        return matrix::cross(tangents[0], b, -1) + matrix::cross(a, tangents[1], -1);
+        return matrix::cross(tangents[0], b, axis) + matrix::cross(a, tangents[1], axis);
     }
 // Converts dirty=true into evaluated=false along every path leading to a dirty node,
     // then resets dirty. This is needed because nodes only know their parents, not their

@@ -318,14 +318,14 @@ public:
     id<MTLComputePipelineState> BrodcastedDivComputeState[kGPUDtypeSlots][4];
     id<MTLComputePipelineState> BrodcastedMaxComputeState[kGPUDtypeSlots][4];
     id<MTLComputePipelineState> BrodcastedMinComputeState[kGPUDtypeSlots][4];
-    id<MTLComputePipelineState> BrodcastedCrossComputeState[kGPUDtypeSlots][4];
+    id<MTLComputePipelineState> BrodcastedCrossComputeState[kGPUDtypeSlots][4][4];   // [dtype][dim specialization][cross case]
     bool BrodcastedAddInit[kGPUDtypeSlots][4] = {{false}};
     bool BrodcastedSubInit[kGPUDtypeSlots][4] = {{false}};
     bool BrodcastedMulInit[kGPUDtypeSlots][4] = {{false}};
     bool BrodcastedDivInit[kGPUDtypeSlots][4] = {{false}};
     bool BrodcastedMaxInit[kGPUDtypeSlots][4] = {{false}};
     bool BrodcastedMinInit[kGPUDtypeSlots][4] = {{false}};
-    bool BrodcastedCrossInit[kGPUDtypeSlots][4] = {{false}};
+    bool BrodcastedCrossInit[kGPUDtypeSlots][4][4] = {};
     // Broadcasted elementwise equality (ComputeShaders/Equal.metal), [dtype][dim specialization].
     id<MTLComputePipelineState> EqualComputeState[kGPUDtypeSlots][4];
     bool EqualInit[kGPUDtypeSlots][4] = {{false}};
@@ -1015,11 +1015,20 @@ public:
         BrodcastedAddInit[typeCode][dimSpecialiation] = true;
     }
     
-    void initBrodcastedCrossInit(int typeCode, int dimSpecialiation) {
+    // crossCase is function constant 0 (which sides are 3-vectors: bit 0 for a, bit 1 for b), so each
+    // pipeline keeps only its case's formulas
+    void initBrodcastedCrossInit(int typeCode, int dimSpecialiation, int crossCase) {
         NSError* error = nil;
-        id<MTLFunction> func = requireFunction([NSString stringWithFormat:@"BrodcastedCrossGPU_%i_%i", typeCode, dimSpecialiation]);
-        BrodcastedCrossComputeState[typeCode][dimSpecialiation] = [metalDevice newComputePipelineStateWithFunction:func error:&error];
-        BrodcastedCrossInit[typeCode][dimSpecialiation] = true;
+        MTLFunctionConstantValues* values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&crossCase type:MTLDataTypeInt atIndex:0];
+        NSString* name = [NSString stringWithFormat:@"BrodcastedCrossGPU_%i_%i", typeCode, dimSpecialiation];
+        id<MTLFunction> func = [library newFunctionWithName:name constantValues:values error:&error];
+        if (!func) {
+            throw std::runtime_error(std::string("Metal kernel '") + name.UTF8String +
+                                     "' not found: this op has no GPU kernel for that dtype");
+        }
+        BrodcastedCrossComputeState[typeCode][dimSpecialiation][crossCase] = [metalDevice newComputePipelineStateWithFunction:func error:&error];
+        BrodcastedCrossInit[typeCode][dimSpecialiation][crossCase] = true;
     }
     
     void initBrodcastedSubInit(int typeCode, int dimSpecialiation) {

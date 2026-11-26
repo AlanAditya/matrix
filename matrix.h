@@ -103,7 +103,8 @@ union array_descriptor {
     }
 };
 
-void broadcast_shapes(const array_descriptor &arr_desc1, const array_descriptor &arr_desc2, array_descriptor &out_shape, BroadcastDescriptor *new_desc1, BroadcastDescriptor *new_desc2, int dim1, int dim2);
+// skip_axis >= 0 (an output axis): that axis isn't broadcast-checked and the output gets skip_len there (cross: 2 vs 3 -> 3)
+void broadcast_shapes(const array_descriptor &arr_desc1, const array_descriptor &arr_desc2, array_descriptor &out_shape, BroadcastDescriptor *new_desc1, BroadcastDescriptor *new_desc2, int dim1, int dim2, int skip_axis = -1, size_m skip_len = 0);
 void broadcast_shapes_matmul(const array_descriptor &arr_desc1,
                              const array_descriptor &arr_desc2,
                              array_descriptor &out_shape,
