@@ -5671,6 +5671,150 @@ public:
     matrix& input_at(uint32_t i) override { return i == 0 ? a : b_transposed; }
 };
 
+class GemmPrimitive : public Primitive {
+public:
+    matrix a;
+    matrix b;   // [K, N], any strides
+    GemmPrimitive(const matrix& a, const matrix& b)
+        : a(ensure_graph_ready(a)), b(ensure_graph_ready(b)) {
+    }
+
+    void eval_cpu(matrix &out, EvalType eval_type) override {
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
+        a.update_from_trace();
+        b.update_from_trace();
+
+        if (!out.buffer) {
+            if (out.tape->out_buffer) {
+                out.buffer = out.tape->out_buffer;
+                out.metalBuffer = out.tape->out_metal_buffer;
+                out.refCount = out.tape->out_refcount;
+                out.refCount->fetch_add(1);
+            } else {
+                out.buffer = new uint8_t[out.effectiveBufferSize() * dtype_size(out.type)];
+                begin_output_refcount(out);
+
+                out.tape->out_buffer = (uint8_t*)out.buffer;
+                out.tape->out_metal_buffer = out.metalBuffer;
+                out.tape->out_refcount = out.refCount;
+                out.tape->out_refcount->fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (eval_type == EvalType::COMPILE_TRACE) return;
+        if (evaluated) return; else evaluated = true;
+
+        a.gemm(b, out, ExecutionDevice::CPU);
+    }
+
+    void eval_metal(matrix &out, EvalType eval_type) override {
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
+            a.update_from_trace();
+            ensure_metal_buffer(a);
+        }
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); b.update_from_trace(); } else {
+            b.update_from_trace();
+            ensure_metal_buffer(b);
+        }
+        if (!out.buffer) {
+            if (out.tape->out_buffer) {
+                out.buffer = out.tape->out_buffer;
+                out.metalBuffer = out.tape->out_metal_buffer;
+                out.refCount = out.tape->out_refcount;
+                out.refCount->fetch_add(1);
+            } else {
+                out.buffer = new uint8_t[out.effectiveBufferSize() * dtype_size(out.type)];
+                begin_output_refcount(out);
+                out.buildMetalBuffer();
+
+                out.tape->out_buffer = (uint8_t*)out.buffer;
+                out.tape->out_metal_buffer = out.metalBuffer;
+                out.tape->out_refcount = out.refCount;
+                out.tape->out_refcount->fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        // Owning node: build this output's Metal wrapper here, during COMPILE (before the
+        // COMPILE_TRACE return). eval_cpu() never builds wrappers, so if this graph last ran on
+        // the CPU, `out` already has memory - the allocation branch above is skipped - but no
+        // wrapper, and in the DFS this is the only place left to give it one. On EXECUTE
+        // out_metal_buffer is already set, so this is a no-op.
+        // See .agents/MemoryManagement.md, "CPU -> Metal rerun".
+        if (!out_metal_buffer) {
+            out.buildMetalBuffer();
+            out_metal_buffer = out.metalBuffer;
+        }
+        if (eval_type == EvalType::COMPILE_TRACE) return;
+        if (evaluated) return; else evaluated = true;
+
+        a.gemm(b, out, ExecutionDevice::METAL);
+    }
+
+    std::vector<matrix> vjp(matrix& grad_out) override {
+        // Y = A @ B  =>  dA = dY @ B^T,  dB = A^T @ dY  (transposes are free views)
+        return { grad_out.dot(b.T(), false, true), a.T().dot(grad_out, false, true) };
+    }
+
+    matrix jvp(std::vector<matrix>& tangents) override {
+        return tangents[0].dot(b, false, true) + a.dot(tangents[1], false, true);
+    }
+
+    // Converts dirty=true into evaluated=false along every path leading to a dirty node,
+    // then resets dirty. This is needed because nodes only know their parents, not their
+    // children, so the only way to propagate "this subtree needs re-eval" is to walk down
+    // from parents and pull the signal up via return value.
+    //
+    // Memoization (last_visited_pass_id): a shared node (diamond dependency) gets visited
+    // once per pass by its first parent, which does the real work and returns the result.
+    // Every subsequent parent visiting it in the *same* pass hits the early-return and reads
+    // !evaluated instead of recomputing. This is safe specifically because this function
+    // never sets evaluated = true — it only ever leaves it untouched or forces it to false.
+    // So by the time a second parent visits, whatever the first parent already wrote to
+    // `evaluated` is final for this pass, and !evaluated is guaranteed to match what a
+    // recompute would have returned.
+    //
+    // The base-case `return false` (when !dirty && !inv) looks inconsistent with the memo
+    // branch's `return !evaluated`, but it can't actually diverge in practice: if evaluated
+    // were already false here, invariant (parent can't be evaluated=true if child is
+    // evaluated=false) guarantees every ancestor above this node already has evaluated=false
+    // too, so this function was never going to flip anything back to true regardless of what
+    // it returns. A stale re-invalidation with no exec in between is therefore a true no-op,
+    // not a correctness gap.
+    bool invalidate_pass(uint64_t current_pass_id) override {
+        if (this->last_visited_pass_id == current_pass_id) return !this->evaluated;
+        this->last_visited_pass_id = current_pass_id;
+
+        bool inv = false;
+        uint64_t new_version = this->version;
+        if (a.tape) {
+            if (a.tape->invalidate_pass(current_pass_id)) { inv = true; }
+            if (a.tape->version > this->version) inv = true;
+            new_version = std::max(a.tape->version, new_version);
+        }
+        if (b.tape) {
+            if (b.tape->invalidate_pass(current_pass_id)) { inv = true; }
+            if (b.tape->version > this->version) inv = true;
+            new_version = std::max(b.tape->version, new_version);
+        }
+
+        if (inv) {
+            this->evaluated = false;
+            this->version = new_version;
+            return true;
+        }
+        return false;
+    }
+    void clear_trace_checks() override {
+        evaluated = false;
+        if (a.tape) { a.tape->clear_trace_checks(); }
+        if (b.tape) { b.tape->clear_trace_checks(); }
+    }
+    matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
+    std::vector<matrix> get_inputs() override { return {a, b}; }
+    uint32_t num_inputs() const override { return 2; }
+    matrix& input_at(uint32_t i) override { return i == 0 ? a : b; }
+};
+
+
 class ExecutionBoundaryPrimitive : public Primitive {
 public:
     matrix input;

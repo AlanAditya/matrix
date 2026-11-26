@@ -7087,8 +7087,20 @@ void matrix::exp(matrix& output, ExecutionDevice exec_device) {
 }
 
 
-matrix matrix::dot(const matrix& b, bool transposeB) {
+matrix matrix::dot(const matrix& b, bool transposeB, bool use_gemm) {
     assert(this->dims >= 2 && b.dims >= 2 && "matrix::dot requires both matrices to be at least 2D");
+    if (use_gemm) {
+        assert(dims == 2 && b.dims == 2 && type == b.type && "gemm path takes two 2D matrices of one dtype");
+        matrix b_kn = transposeB ? b.T() : b;   // col_tiled_matmul reads B as [K, N] through its strides
+        assert(shape()[1] == b_kn.shape()[0] && "dot: inner dimensions differ");
+        matrix result(2, type);
+        result.shape()[0] = shape()[0];
+        result.shape()[1] = b_kn.shape()[1];
+        result.calcStrides();
+        result.total_size = result.shape()[0] * result.shape()[1];
+        result.tape = new GemmPrimitive(*this, b_kn);
+        return result;
+    }
     // 1. Graph Level Cache-Locality Optimization
     // The backend wants B transposed so it can read it linearly.
     // If the user didn't transpose B, we add a .transpose() node to the DAG!
@@ -7305,10 +7317,241 @@ void matrix::batched_dot_gpu(matrix& b_transposed, matrix& result) {
         batch_size *= collapsed_desc.shape[i];
     }
     
-    auto _threadsPerThreadgroup = MTLSizeMake(1, 1, 1); 
+    auto _threadsPerThreadgroup = MTLSizeMake(1, 1, 1);
     auto _dispatchExecutionSize = MTLSizeMake(N_val, M_val, batch_size);
-    
+
     [commandEncoder dispatchThreads:_dispatchExecutionSize threadsPerThreadgroup:_threadsPerThreadgroup];
+}
+
+void matrix::gemm(matrix& b, matrix& result, ExecutionDevice exec_device) {
+    int N = shape()[0], K = shape()[1], M = b.shape()[1];
+
+    if (exec_device == ExecutionDevice::METAL) {
+        assert((type == dtype::Float || type == dtype::Float16 || type == dtype::BFloat16) && "simdgroup_matrix takes float, half, bfloat");
+        int typeCode = (int)type;
+        const size_m *sa = strides(), *sb = b.strides(), *sc = result.strides();
+
+        id<MTLComputeCommandEncoder> commandEncoder = GlobalGPUManager.getCommandEncoder();
+        setBufferOrBytes(commandEncoder, result, 0);
+        setBufferOrBytes(commandEncoder, *this, 1);
+        setBufferOrBytes(commandEncoder, b, 2);
+
+        // New version (GEMM.metal, Fable V4); the prev version's routing is gemm_prev
+        using GemmParams = GPUManager::GemmParams;
+        GemmParams gp = {(uint32_t)N, (uint32_t)K, (uint32_t)M, sa[0], sa[1], sb[0], sb[1], sc[0], sc[1], 0};
+        const uint64_t n = N, k = K, m = M, es = type == dtype::Float ? 4 : 2;
+        const uint64_t tiles32 = ((n + 31) / 32) * ((m + 31) / 32);
+        // A transposed view loads 4-wide along N, B along M
+        const bool ta = sa[1] != 1 && sa[0] == 1, tb = sb[1] != 1 && sb[0] == 1;
+        auto& G = GlobalGPUManager;
+        // Binds the parameters and `plain`, or its shape-specialised twin `<base>FCGPU_<suffix>` once the shape is hot.
+        // `kernel` tells the twins of one dtype apart.
+        auto setState = [&](uint32_t kernel, id<MTLComputePipelineState> plain, NSString* base, NSString* suffix) {
+            [commandEncoder setBytes:&gp length:sizeof(gp) atIndex:3];
+            [commandEncoder setComputePipelineState:G.gemmShapeState(typeCode * 1000 + kernel, gp, plain, [&] {
+                return [NSString stringWithFormat:@"%@FCGPU_%@", base, suffix];
+            })];
+        };
+
+        // GEMV: at most 4 vectors on one side
+        if (std::min(n, m) <= 4 && (k >= 128 || std::max(n, m) >= 16384)) {
+            const bool al = n >= m;
+            const uint64_t L = std::max(n, m), s = std::min(n, m);
+            const uint64_t xo = al ? sa[0] : sb[1], xk = al ? sa[1] : sb[0], vk = al ? sb[0] : sa[1];
+            NSString* suffix = [NSString stringWithFormat:@"%i", typeCode];
+            auto& states = G.GemmGemvComputeState[typeCode];
+            if (s == 1 && xk == 1 && vk == 1) {
+                // fable_gemv1: one contiguous vector, matrix contiguous along K. lpr lanes share a row pair's K:
+                // every lane gets a chunk (hi), about 8192 threads in all (tl), at most four chunks per lane (lo)
+                auto pow2ceil = [](uint64_t x) { uint64_t p = 1; while (p < x) p <<= 1; return p; };
+                const uint64_t w = 32 / es;
+                const uint64_t hi = pow2ceil((k + w - 1) / w), lo = pow2ceil((k + 4 * w - 1) / (4 * w));
+                const uint64_t tl = std::max<uint64_t>(8192 / pow2ceil((L + 1) / 2), 1);
+                const uint64_t lpr = std::min<uint64_t>(std::max(std::min(hi, tl), lo), 32);
+                const uint64_t groups = ((L + 1) / 2 * lpr + 31) / 32;
+                // few rows and a long K: the simdgroups of a threadgroup split K
+                const uint64_t cap = lpr == 32 ? std::clamp<uint64_t>(k / (128 * w), 1, 32) : 1;
+                const uint64_t sg = std::clamp<uint64_t>((512 + groups - 1) / groups, 1, cap);
+                if (sg > 1) {
+                    [commandEncoder setBytes:&gp length:sizeof(gp) atIndex:3];
+                    [commandEncoder setComputePipelineState:G.gemmState(states[2], [@"GemmGemv1SplitGPU_" stringByAppendingString:suffix])];
+                } else setState(100, G.gemmState(states[1], [@"GemmGemv1GPU_" stringByAppendingString:suffix]), @"GemmGemv1", suffix);
+                [commandEncoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(32 * sg, 1, 1)];
+                return;
+            }
+            if (s == 1 && xo == 1 && L >= 64) {
+                // fable_gemv_axpy: one vector, matrix contiguous along the output. lr lanes share a row read
+                setState(101, G.gemmState(states[3], [@"GemmGemvAxpyGPU_" stringByAppendingString:suffix]), @"GemmGemvAxpy", suffix);
+                const uint64_t lr = es == 2 ? (L >= 4096 ? 4 : L >= 1024 ? 2 : 1) : (L >= 4096 && k >= 2048 ? 4 : L >= 2048 ? 2 : 1);
+                const uint64_t groups = (L + 16 * lr - 1) / (16 * lr);
+                const uint64_t want = std::clamp<uint64_t>(((16384 / es) * lr + 2 * L - 1) / (2 * L), 1,
+                                                           std::min<uint64_t>(std::max<uint64_t>(k * lr / 512, 1), 16));
+                uint64_t sg = 1;
+                while (sg * 2 <= want) sg *= 2;
+                [commandEncoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(32 * sg, 1, 1)];
+                return;
+            }
+            // fable_gemv: several vectors or strided operands
+            [commandEncoder setBytes:&gp length:sizeof(gp) atIndex:3];
+            [commandEncoder setComputePipelineState:G.gemmState(states[0], [@"GemmGemvGPU_" stringByAppendingString:suffix])];
+            const bool dot = xk == 1 || xo != 1;   // matrix contiguous along K, else along the output
+            uint64_t lpr = 1;                      // dot: lanes sharing one output's K
+            while (lpr < (k + 31) / 32 && lpr < 32) lpr <<= 1;
+            const uint64_t groups = dot ? (L * lpr + 31) / 32 : (L + 15) / 16;
+            const uint64_t target = dot ? 2048 / es : (1024 / es) * std::min<uint64_t>(s, 2);
+            const uint64_t cap = std::min<uint64_t>(dot ? (lpr == 32 ? 32 : 1) : 8, (k + 127) / 128);
+            const uint64_t sg = std::clamp<uint64_t>((target + groups - 1) / groups, 1, std::max<uint64_t>(cap, 1));
+            [commandEncoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(32 * sg, 1, 1)];
+            return;
+        }
+
+        // Split-K (fable_splitk + reduce): a small C with a long K can't fill the GPU with tiles, so K is split
+        // into S chunks of KC whose float partials are summed in split order (deterministic)
+        if (std::min(n, m) > 4 && tiles32 <= 256 && k >= std::max<uint64_t>(512, 8 * tiles32)) {
+            const uint64_t s0 = std::clamp<uint64_t>((512 + tiles32 - 1) / tiles32, 1, k / std::clamp<uint64_t>(k / 16, 64, 256));
+            gp.kc = (uint32_t)(((k + s0 - 1) / s0 + 15) / 16 * 16);
+            const uint64_t splits = (k + gp.kc - 1) / gp.kc;
+            [commandEncoder setBuffer:G.gemmPartials(splits * n * m * sizeof(float)) offset:0 atIndex:9];
+            NSString* suffix = [NSString stringWithFormat:@"%i_%i%i", typeCode, ta, tb];
+            setState(200 + ta * 2 + tb, G.gemmState(G.GemmSplitKComputeState[typeCode][ta * 2 + tb], [@"GemmSplitKGPU_" stringByAppendingString:suffix]),
+                     @"GemmSplitK", suffix);
+            [commandEncoder dispatchThreadgroups:MTLSizeMake((m + 31) / 32, (n + 31) / 32, splits) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+            // Same serial encoder: Metal's hazard tracking orders the reduce after pass 1
+            suffix = [NSString stringWithFormat:@"%i", typeCode];
+            setState(204, G.gemmState(G.GemmSplitKReduceComputeState[typeCode], [@"GemmSplitKReduceGPU_" stringByAppendingString:suffix]),
+                     @"GemmSplitKReduce", suffix);
+            [commandEncoder dispatchThreadgroups:MTLSizeMake((n * m + 255) / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            return;
+        }
+
+        // Dispatch table (GEMM.metal fable_v2_gemm): every config is a 32x32 tile.
+        //   0: 1 simdgroup, TK 8    1: 4 simdgroups, TK 16 / 32    2: 2 simdgroups, TK 16 / 32   (float / 2-byte types)
+        struct GemmConfig { uint64_t threads, tk4, tk2; };
+        static constexpr GemmConfig kGemmConfigs[] = {{32, 8, 8}, {128, 16, 32}, {64, 16, 32}};
+        // The 4-simdgroup tile fills an under-filled GPU best (to 640x640 float, 768x768 2-byte), then the
+        // 2-simdgroup tile; float past 1536x1536 with K >= 256 goes back to the 1-simdgroup tile (measured, M4 Max)
+        const int cfg = tiles32 <= (es == 2 ? 576 : 400) ? 1 : (es == 2 || tiles32 <= 2304 || k < 256) ? 2 : 0;
+        const GemmConfig& g = kGemmConfigs[cfg];
+        const uint64_t tk = es == 4 ? g.tk4 : g.tk2;
+        // Aligned kernels move an untransposed 2-byte operand as raw 16-byte words, so its chunks must be 4-byte
+        // aligned: even row stride and a buffer offset that is a multiple of 4
+        const NSUInteger offA = metalBuffer ? (uint8_t*)buffer - (uint8_t*)[metalBuffer contents] : 0;
+        const NSUInteger offB = b.metalBuffer ? (uint8_t*)b.buffer - (uint8_t*)[b.metalBuffer contents] : 0;
+        const bool raw = es == 4 || ((ta || (sa[0] % 2 == 0 && offA % 4 == 0)) && (tb || (sb[0] % 2 == 0 && offB % 4 == 0)));
+        // aligned drops every bounds check
+        const bool aligned = N % 32 == 0 && M % 32 == 0 && K % tk == 0 && sc[1] == 1 &&
+                             (ta || sa[1] == 1) && (tb || sb[1] == 1) && raw;
+        const int variant = cfg * 8 + ta * 4 + tb * 2 + aligned;
+        NSString* suffix = [NSString stringWithFormat:@"%i_%i%i%i%i", typeCode, cfg, ta, tb, aligned];
+        setState(variant, G.gemmState(G.GemmComputeState[typeCode][variant], [@"GemmGPU_" stringByAppendingString:suffix]), @"Gemm", suffix);
+        // One threadgroup per tile; 8-row-tile swizzle once there are 8 row tiles
+        const uint64_t tilesM = (m + 31) / 32, tilesN = (n + 31) / 32;
+        const uint64_t swz = tilesN >= 8 ? 3 : 0;
+        [commandEncoder dispatchThreadgroups:MTLSizeMake(tilesM << swz, (tilesN + (1 << swz) - 1) >> swz, 1)
+                       threadsPerThreadgroup:MTLSizeMake(g.threads, 1, 1)];
+        return;
+    }
+
+    const size_m* sa = strides();
+    const size_m* sb = b.strides();
+    const size_m* sc = result.strides();
+    dispatch_type(type, result.buffer, [&](auto* C) {
+        using T = std::decay_t<decltype(*C)>;
+        const T* A = (const T*)buffer;
+        const T* B = (const T*)b.buffer;
+        for (int n = 0; n < N; n++) {
+            for (int m = 0; m < M; m++) {
+                T sum = 0;
+                for (int k = 0; k < K; k++) sum += A[n * sa[0] + k * sa[1]] * B[k * sb[0] + m * sb[1]];
+                C[n * sc[0] + m * sc[1]] = sum;
+            }
+        }
+    });
+}
+
+// Prev version of gemm's Metal branch (GEMM_prev.metal, Fable V2 routing), kept to compare against the new version.
+void matrix::gemm_prev(matrix& b, matrix& result) {
+    int N = shape()[0], K = shape()[1], M = b.shape()[1];
+    assert((type == dtype::Float || type == dtype::Float16 || type == dtype::BFloat16) && "simdgroup_matrix takes float, half, bfloat");
+    int typeCode = (int)type;
+    const size_m *sa = strides(), *sb = b.strides(), *sc = result.strides();
+
+    id<MTLComputeCommandEncoder> commandEncoder = GlobalGPUManager.getCommandEncoder();
+    setBufferOrBytes(commandEncoder, result, 0);
+    setBufferOrBytes(commandEncoder, *this, 1);
+    setBufferOrBytes(commandEncoder, b, 2);
+    [commandEncoder setBytes:&N length:sizeof(int) atIndex:3];
+    [commandEncoder setBytes:&K length:sizeof(int) atIndex:4];
+    [commandEncoder setBytes:&M length:sizeof(int) atIndex:5];
+    [commandEncoder setBytes:sa length:2 * sizeof(size_m) atIndex:6];
+    [commandEncoder setBytes:sb length:2 * sizeof(size_m) atIndex:7];
+    [commandEncoder setBytes:sc length:2 * sizeof(size_m) atIndex:8];
+
+    const uint64_t n = N, k = K, m = M, es = type == dtype::Float ? 4 : 2;
+    const uint64_t tiles32 = ((n + 31) / 32) * ((m + 31) / 32);
+    // A transposed view loads 4-wide along N, B along M
+    const bool ta = sa[1] != 1 && sa[0] == 1, tb = sb[1] != 1 && sb[0] == 1;
+
+    // GEMV (fable_gemv): at most 4 vectors on one side; bandwidth-bound, so the simdgroups split K
+    if (std::min(n, m) <= 4 && (k >= 128 || std::max(n, m) >= 16384)) {
+        if (!GlobalGPUManager.GemmPrevGemvInit[typeCode]) GlobalGPUManager.initGemmPrevGemv(typeCode);
+        [commandEncoder setComputePipelineState:GlobalGPUManager.GemmPrevGemvComputeState[typeCode]];
+        const bool al = n >= m;
+        const uint64_t L = std::max(n, m), s = std::min(n, m);
+        const uint64_t xo = al ? sa[0] : sb[1], xk = al ? sa[1] : sb[0];
+        const bool dot = xk == 1 || xo != 1;   // matrix contiguous along K, else along the output
+        uint64_t lpr = 1;                      // dot: lanes sharing one output's K
+        while (lpr < (k + 31) / 32 && lpr < 32) lpr <<= 1;
+        const uint64_t groups = dot ? (L * lpr + 31) / 32 : (L + 15) / 16;
+        const uint64_t target = dot ? 2048 / es : (1024 / es) * std::min<uint64_t>(s, 2);
+        const uint64_t cap = std::min<uint64_t>(dot ? (lpr == 32 ? 32 : 1) : 8, (k + 127) / 128);
+        const uint64_t sg = std::clamp<uint64_t>((target + groups - 1) / groups, 1, std::max<uint64_t>(cap, 1));
+        [commandEncoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(32 * sg, 1, 1)];
+        return;
+    }
+
+    // Split-K (fable_splitk + reduce): a small C with a long K can't fill the GPU with tiles, so K is split
+    // into S chunks of KC whose float partials are summed in split order (deterministic)
+    if (std::min(n, m) > 4 && tiles32 <= 256 && k >= std::max<uint64_t>(512, 8 * tiles32)) {
+        if (!GlobalGPUManager.GemmPrevSplitKInit[typeCode]) GlobalGPUManager.initGemmPrevSplitK(typeCode);
+        const uint64_t s0 = std::clamp<uint64_t>((512 + tiles32 - 1) / tiles32, 1, k / std::clamp<uint64_t>(k / 16, 64, 256));
+        const uint32_t kc = (uint32_t)(((k + s0 - 1) / s0 + 15) / 16 * 16);
+        const uint64_t splits = (k + kc - 1) / kc;
+        id<MTLBuffer> partials = [GlobalGPUManager.metalDevice newBufferWithLength:splits * n * m * sizeof(float)
+                                                                           options:MTLResourceStorageModePrivate];
+        [commandEncoder setBuffer:partials offset:0 atIndex:9];
+        [commandEncoder setBytes:&kc length:sizeof(uint32_t) atIndex:10];
+        [commandEncoder setComputePipelineState:GlobalGPUManager.GemmPrevSplitKComputeState[typeCode][ta * 2 + tb]];
+        [commandEncoder dispatchThreadgroups:MTLSizeMake((m + 31) / 32, (n + 31) / 32, splits) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        // Same serial encoder: Metal's hazard tracking orders the reduce after pass 1
+        [commandEncoder setComputePipelineState:GlobalGPUManager.GemmPrevSplitKReduceComputeState[typeCode]];
+        [commandEncoder dispatchThreadgroups:MTLSizeMake((n * m + 255) / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        return;
+    }
+
+    // Dispatch table (GEMM_prev.metal fable_v2_gemm): tile, threads per threadgroup and K-tile of each config
+    struct GemmConfig { uint64_t tile, threads, tk; };
+    static constexpr GemmConfig kGemmConfigs[] = {{32, 32, 8}, {32, 128, 16}, {64, 128, 16}};
+    // Under 256 32x32 tiles the GPU is under-filled and 128-thread tiles win; above it the 1-simdgroup
+    // tile wins or ties cfg 2 (measured M4 Max sweep, any K; cfg 2 stays in the table, unpicked)
+    const int cfg = tiles32 < 256 ? 1 : 0;
+    const GemmConfig& g = kGemmConfigs[cfg];
+    // aligned drops every bounds check
+    const bool aligned = N % g.tile == 0 && M % g.tile == 0 && K % g.tk == 0 && sc[1] == 1 &&
+                         (ta || sa[1] == 1) && (tb || sb[1] == 1);
+    const int variant = cfg * 8 + ta * 4 + tb * 2 + aligned;
+    if (!GlobalGPUManager.GemmPrevInit[typeCode][variant]) GlobalGPUManager.initGemmPrev(typeCode, variant);
+    [commandEncoder setComputePipelineState:GlobalGPUManager.GemmPrevComputeState[typeCode][variant]];
+
+    // col_tiled_matmul: one 256-thread threadgroup per 64x64 tile of C
+    // [commandEncoder dispatchThreadgroups:MTLSizeMake((M + 63) / 64, (N + 63) / 64, 1)
+    //                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+
+    // One threadgroup per tile; 8-row-tile swizzle once there are 8 row tiles
+    const uint64_t tilesM = (M + g.tile - 1) / g.tile, tilesN = (N + g.tile - 1) / g.tile;
+    const uint64_t swz = tilesN >= 8 ? 3 : 0;
+    [commandEncoder dispatchThreadgroups:MTLSizeMake(tilesM << swz, (tilesN + (1 << swz) - 1) >> swz, 1)
+                   threadsPerThreadgroup:MTLSizeMake(g.threads, 1, 1)];
 }
 
 

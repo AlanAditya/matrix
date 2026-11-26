@@ -10,6 +10,9 @@
 #include <mutex>
 #include <atomic>
 #include <stdexcept>
+#include <cstring>
+#include <string_view>
+#include <unordered_map>
 
 //@import std_string;
 @import Utils;
@@ -208,6 +211,83 @@ public:
     
     bool GEMMAInit[kGPUDtypeSlots];
     id<MTLComputePipelineState> GEMMAComputeState[kGPUDtypeSlots];
+
+    // ---- GEMM, new version (GEMM.metal, Fable V4), used by matrix::gemm ----
+    // Buffer 3 of every GEMM kernel: shape, {row, col} strides of A, B, C in elements, split-K's K per split.
+    struct GemmParams { uint32_t n, k, m, sa0, sa1, sb0, sb1, sc0, sc1, kc; };
+
+    // Plain kernels, built on first use. Table variant = cfg * 8 + transA * 4 + transB * 2 + aligned.
+    inline static constexpr int kGemmVariants = 24;
+    id<MTLComputePipelineState> GemmComputeState[kGPUDtypeSlots][kGemmVariants] = {};
+    id<MTLComputePipelineState> GemmSplitKComputeState[kGPUDtypeSlots][4] = {};
+    id<MTLComputePipelineState> GemmSplitKReduceComputeState[kGPUDtypeSlots] = {};
+    // 0: fable_gemv, 1: fable_gemv1, 2: fable_gemv1 with K split, 3: fable_gemv_axpy
+    id<MTLComputePipelineState> GemmGemvComputeState[kGPUDtypeSlots][4] = {};
+
+    id<MTLComputePipelineState> gemmState(id<MTLComputePipelineState> __strong& slot, NSString* name) {
+        if (!slot) {
+            NSError* error = nil;
+            slot = [metalDevice newComputePipelineStateWithFunction:requireFunction(name) error:&error];
+            if (!slot) throw std::runtime_error(error ? error.localizedDescription.UTF8String : "GEMM pipeline creation failed");
+        }
+        return slot;
+    }
+
+    // Shape-specialised twins (*FCGPU_* kernels): the GemmParams fields become function constants, so no thread
+    // loads its parameters. A shape gets its own pipeline on its GemmShapeHot-th use; building one takes about 19 ms.
+    struct GemmShapeKey {
+        uint32_t kernel; GemmParams p;
+        bool operator==(const GemmShapeKey& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
+    };
+    struct GemmShapeHash {
+        size_t operator()(const GemmShapeKey& k) const { return std::hash<std::string_view>()(std::string_view((const char*)&k, sizeof(k))); }
+    };
+    struct GemmShapeEntry { uint32_t uses = 0; id<MTLComputePipelineState> state = nil; };
+    std::unordered_map<GemmShapeKey, GemmShapeEntry, GemmShapeHash> GemmShapeStates;
+    uint32_t GemmShapeHot = 4;
+
+    // The twin of `plain` for exactly this shape once the shape is hot, else `plain`. `kernel` is any id unique per
+    // FC kernel name (dtype included); `name` is only called when the pipeline is built.
+    template <typename Name>
+    id<MTLComputePipelineState> gemmShapeState(uint32_t kernel, const GemmParams& p, id<MTLComputePipelineState> plain, Name name) {
+        GemmShapeEntry& e = GemmShapeStates[GemmShapeKey{kernel, p}];
+        if (e.state) return e.state;
+        if (++e.uses < GemmShapeHot) return plain;
+        MTLFunctionConstantValues* values = [MTLFunctionConstantValues new];
+        for (int i = 0; i < 10; i++) [values setConstantValue:&p.n + i type:MTLDataTypeUInt atIndex:i];
+        NSError* error = nil;
+        id<MTLFunction> func = [library newFunctionWithName:name() constantValues:values error:&error];
+        e.state = func ? [metalDevice newComputePipelineStateWithFunction:func error:&error] : nil;
+        if (!e.state) throw std::runtime_error(error ? error.localizedDescription.UTF8String : "GEMM shape pipeline creation failed");
+        return e.state;
+    }
+
+    // Split-K's float partials: one buffer per thread, grown on demand and reused by every split-K multiply instead of
+    // allocated per call. Command buffers retain what they bind, so dropping a smaller one is safe; hazard tracking
+    // orders a reuse after the previous reduce has read it.
+    inline static thread_local void* _thread_gemmPartials = nullptr;
+    inline static thread_local NSUInteger _thread_gemmPartialsBytes = 0;
+    id<MTLBuffer> gemmPartials(NSUInteger bytes) {
+        if (bytes > _thread_gemmPartialsBytes) {
+            if (_thread_gemmPartials) CFRelease(_thread_gemmPartials);
+            id<MTLBuffer> buf = [metalDevice newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+            if (!buf) throw std::runtime_error("GEMM split-K partials allocation failed");
+            _thread_gemmPartials = (__bridge_retained void*)buf;
+            _thread_gemmPartialsBytes = bytes;
+        }
+        return (__bridge id<MTLBuffer>)_thread_gemmPartials;
+    }
+
+    // ---- GEMM, prev version (GEMM_prev.metal, Fable V2), used by matrix::gemm_prev ----
+    // Same table layout: variant = cfg * 8 + transA * 4 + transB * 2 + aligned
+    bool GemmPrevInit[kGPUDtypeSlots][kGemmVariants] = {};
+    id<MTLComputePipelineState> GemmPrevComputeState[kGPUDtypeSlots][kGemmVariants];
+    // Split-K pass 1 per (transA * 2 + transB), its reduce, and GEMV
+    bool GemmPrevSplitKInit[kGPUDtypeSlots] = {};
+    id<MTLComputePipelineState> GemmPrevSplitKComputeState[kGPUDtypeSlots][4];
+    id<MTLComputePipelineState> GemmPrevSplitKReduceComputeState[kGPUDtypeSlots];
+    bool GemmPrevGemvInit[kGPUDtypeSlots] = {};
+    id<MTLComputePipelineState> GemmPrevGemvComputeState[kGPUDtypeSlots];
     
     bool BatchedMatMulInit[kGPUDtypeSlots][2];
     id<MTLComputePipelineState> BatchedMatMulComputeState[kGPUDtypeSlots][2];
@@ -805,6 +885,34 @@ public:
         id<MTLFunction> func = requireFunction([NSString stringWithFormat:@"MatMulGPU_%i", i]);
         GEMMAComputeState[i] = [metalDevice newComputePipelineStateWithFunction:func error:&error];
         GEMMAInit[i] = true;
+    }
+
+    void initGemmPrev(int i, int v) {
+        NSError* error = nil;
+        id<MTLFunction> func = requireFunction([NSString stringWithFormat:@"GemmPrevGPU_%i_%i%i%i%i", i, v / 8, (v >> 2) & 1, (v >> 1) & 1, v & 1]);
+        GemmPrevComputeState[i][v] = [metalDevice newComputePipelineStateWithFunction:func error:&error];
+        GemmPrevInit[i][v] = true;
+        if (error) std::cout << "Error: " << [[error localizedDescription] UTF8String] << std::endl;
+    }
+
+    void initGemmPrevSplitK(int i) {
+        NSError* error = nil;
+        for (int t = 0; t < 4; t++) {
+            id<MTLFunction> func = requireFunction([NSString stringWithFormat:@"GemmPrevSplitKGPU_%i_%i%i", i, t >> 1, t & 1]);
+            GemmPrevSplitKComputeState[i][t] = [metalDevice newComputePipelineStateWithFunction:func error:&error];
+        }
+        id<MTLFunction> reduce = requireFunction([NSString stringWithFormat:@"GemmPrevSplitKReduceGPU_%i", i]);
+        GemmPrevSplitKReduceComputeState[i] = [metalDevice newComputePipelineStateWithFunction:reduce error:&error];
+        GemmPrevSplitKInit[i] = true;
+        if (error) std::cout << "Error: " << [[error localizedDescription] UTF8String] << std::endl;
+    }
+
+    void initGemmPrevGemv(int i) {
+        NSError* error = nil;
+        id<MTLFunction> func = requireFunction([NSString stringWithFormat:@"GemmPrevGemvGPU_%i", i]);
+        GemmPrevGemvComputeState[i] = [metalDevice newComputePipelineStateWithFunction:func error:&error];
+        GemmPrevGemvInit[i] = true;
+        if (error) std::cout << "Error: " << [[error localizedDescription] UTF8String] << std::endl;
     }
     
     void initBatchedMatMul(int type_idx, int spec_idx) {
