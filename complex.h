@@ -16,38 +16,39 @@
 #include <cmath>
 #include <simd/simd.h>
 
+// The arithmetic is always_inline so -O0 (debug) builds don't pay a call per element in op loops
 struct complex64 {
     simd_float2 z;
     complex64() = default;
-    constexpr complex64(float re, float im = 0.0f) : z{re, im} {}
-    explicit constexpr complex64(simd_float2 v) : z(v) {}
-    float re() const { return z.x; }
-    float im() const { return z.y; }
+    __attribute__((always_inline)) constexpr complex64(float re, float im = 0.0f) : z{re, im} {}
+    __attribute__((always_inline)) explicit constexpr complex64(simd_float2 v) : z(v) {}
+    __attribute__((always_inline)) float re() const { return z.x; }
+    __attribute__((always_inline)) float im() const { return z.y; }
 };
 
-inline complex64 operator+(const complex64& lhs, const complex64& rhs) {
+__attribute__((always_inline)) inline complex64 operator+(const complex64& lhs, const complex64& rhs) {
     return complex64(lhs.z + rhs.z);
 }
 
-inline complex64 operator-(const complex64& lhs, const complex64& rhs) {
+__attribute__((always_inline)) inline complex64 operator-(const complex64& lhs, const complex64& rhs) {
     return complex64(lhs.z - rhs.z);
 }
 
 // (a + bi)(c + di) = (a, b)·c + (-b, a)·d: two vector multiply-adds instead of four scalar products
-inline complex64 operator*(const complex64& lhs, const complex64& rhs) {
+__attribute__((always_inline)) inline complex64 operator*(const complex64& lhs, const complex64& rhs) {
     return complex64(lhs.z * rhs.z.x + simd_float2{-lhs.z.y, lhs.z.x} * rhs.z.y);
 }
 
-inline complex64 conj(complex64 z) { return complex64(z.z * simd_float2{1.0f, -1.0f}); }
+__attribute__((always_inline)) inline complex64 conj(complex64 z) { return complex64(z.z * simd_float2{1.0f, -1.0f}); }
 
-inline float abs(complex64 z) { return simd_length(z.z); }
-inline float mag_sq(complex64 z) { return simd_length_squared(z.z); }
+__attribute__((always_inline)) inline float abs(complex64 z) { return simd_length(z.z); }
+__attribute__((always_inline)) inline float mag_sq(complex64 z) { return simd_length_squared(z.z); }
 
-inline complex64 operator/(const complex64& lhs, float rhs) {
+__attribute__((always_inline)) inline complex64 operator/(const complex64& lhs, float rhs) {
     return complex64(lhs.z / rhs);
 }
 
-inline complex64 operator/(const complex64& lhs, const complex64& rhs) {
+__attribute__((always_inline)) inline complex64 operator/(const complex64& lhs, const complex64& rhs) {
     return lhs * conj(rhs) / mag_sq(rhs);
 }
 
