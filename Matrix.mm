@@ -6153,7 +6153,7 @@ void matrix::log(matrix& output, ExecutionDevice exec_device) {
                     }
                 }
         };
-        if (is_complex(type)) dispatch_complex_type(type, output.buffer, log_cpu);
+        if (is_complex(type)) log_cpu(static_cast<complex64*>(output.buffer));
         else dispatch_float_type(type, output.buffer, log_cpu);
     }
 }
@@ -6946,7 +6946,7 @@ void matrix::sqrt(matrix& output, ExecutionDevice exec_device) {
                     }
                 }
         };
-        if (is_complex(type)) dispatch_complex_type(type, output.buffer, sqrt_cpu);
+        if (is_complex(type)) sqrt_cpu(static_cast<complex64*>(output.buffer));
         else dispatch_float_type(type, output.buffer, sqrt_cpu);
     }
 }
@@ -7478,8 +7478,7 @@ void matrix::add_cpu_brodcasted(matrix& other, matrix &result, EvalType evalType
             using T = std::decay_t<decltype(*out_data)>;
             out_data[0] = static_cast<T*>(buffer)[0] + static_cast<T*>(other.buffer)[0];
         };
-        if (is_complex(type)) dispatch_complex_type(type, result.buffer, scalar_add);
-        else dispatch_type(type, result.buffer, scalar_add);
+        dispatch_any_type(type, result.buffer, scalar_add);
         return;
     }
     
@@ -7514,8 +7513,7 @@ void matrix::add_cpu_brodcasted(matrix& other, matrix &result, EvalType evalType
             out_data[gid] = static_cast<T *>(buffer)[GindexA] + static_cast<T *>(other.buffer)[GindexB];
         }
     };
-    if (is_complex(type)) dispatch_complex_type(type, result.buffer, broadcasted_add);
-    else dispatch_type(type, result.buffer, broadcasted_add);
+    dispatch_any_type(type, result.buffer, broadcasted_add);
 }
 
 
@@ -7553,8 +7551,7 @@ void matrix::multiply_cpu_brodcasted(matrix &other, matrix &result, EvalType eva
             out_data[0] = static_cast<T*>(buffer)[0]
                         * static_cast<T*>(other.buffer)[0];
         };
-        if (is_complex(type)) dispatch_complex_type(type, result.buffer, scalar_mul);
-        else dispatch_type(type, result.buffer, scalar_mul);
+        dispatch_any_type(type, result.buffer, scalar_mul);
         return;
     }
     
@@ -7585,8 +7582,7 @@ void matrix::multiply_cpu_brodcasted(matrix &other, matrix &result, EvalType eva
             out_data[gid] = static_cast<T *>(buffer)[GindexA] * static_cast<T *>(other.buffer)[GindexB];
         }
     };
-    if (is_complex(type)) dispatch_complex_type(type, result.buffer, broadcasted_mul);
-    else dispatch_type(type, result.buffer, broadcasted_mul);
+    dispatch_any_type(type, result.buffer, broadcasted_mul);
 }
 void matrix::subtract_cpu_brodcasted( matrix &other, matrix &result, EvalType evalType)  {
     if (evalType == EvalType::EVAL_AUTO) {
@@ -7621,8 +7617,7 @@ void matrix::subtract_cpu_brodcasted( matrix &other, matrix &result, EvalType ev
             out_data[0] = static_cast<T*>(buffer)[0]
                         - static_cast<T*>(other.buffer)[0];
         };
-        if (is_complex(type)) dispatch_complex_type(type, result.buffer, scalar_sub);
-        else dispatch_type(type, result.buffer, scalar_sub);
+        dispatch_any_type(type, result.buffer, scalar_sub);
         return;
     }
     
@@ -7653,8 +7648,7 @@ void matrix::subtract_cpu_brodcasted( matrix &other, matrix &result, EvalType ev
             out_data[gid] = static_cast<T *>(buffer)[GindexA] - static_cast<T *>(other.buffer)[GindexB];
         }
     };
-    if (is_complex(type)) dispatch_complex_type(type, result.buffer, broadcasted_sub);
-    else dispatch_type(type, result.buffer, broadcasted_sub);
+    dispatch_any_type(type, result.buffer, broadcasted_sub);
 }
 void matrix::divide_cpu_brodcasted( matrix &other, matrix &result, EvalType evalType)  {
     if (evalType == EvalType::EVAL_AUTO) {
@@ -7685,8 +7679,7 @@ void matrix::divide_cpu_brodcasted( matrix &other, matrix &result, EvalType eval
             using T = std::decay_t<decltype(*out_data)>;
             out_data[0] = static_cast<T*>(buffer)[0] / static_cast<T*>(other.buffer)[0];
         };
-        if (is_complex(type)) dispatch_complex_type(type, result.buffer, scalar_div);
-        else dispatch_type(type, result.buffer, scalar_div);
+        dispatch_any_type(type, result.buffer, scalar_div);
         return;
     }
     
@@ -7722,8 +7715,7 @@ void matrix::divide_cpu_brodcasted( matrix &other, matrix &result, EvalType eval
             out_data[gid] = static_cast<T *>(buffer)[GindexA] / static_cast<T *>(other.buffer)[GindexB];
         }
     };
-    if (is_complex(type)) dispatch_complex_type(type, result.buffer, broadcasted_div);
-    else dispatch_type(type, result.buffer, broadcasted_div);
+    dispatch_any_type(type, result.buffer, broadcasted_div);
 }
 
 void matrix::add_gpu_brodcasted(matrix &other, matrix &result, EvalType evalType)  {

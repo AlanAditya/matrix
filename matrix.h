@@ -257,12 +257,19 @@ void broadcast_shapes_matmul(const array_descriptor &arr_desc1,
                              BroadcastDescriptor *new_desc1,
                              BroadcastDescriptor *new_desc2, int dim1, int dim2);
 // static_cast between element types. Clang won't cast __fp16 <-> __bf16 directly, so that pair goes
-// through float; every other pair is a plain static_cast.
+// through float. complex64 as in numpy / MLX astype (and Copy.metal's copy_cast): a real value becomes
+// (v, 0); complex to real keeps the real part, and to bool tests both parts.
 template <typename Dst, typename Src>
 inline Dst dtype_cast(Src v) {
     constexpr bool half_pair = (std::is_same_v<Src, float16_t> && std::is_same_v<Dst, bfloat16_t>) ||
                                (std::is_same_v<Src, bfloat16_t> && std::is_same_v<Dst, float16_t>);
-    if constexpr (half_pair) return static_cast<Dst>(static_cast<float>(v));
+    if constexpr (std::is_same_v<Src, complex64>) {
+        if constexpr (std::is_same_v<Dst, complex64>) return v;
+        else if constexpr (std::is_same_v<Dst, bool>) return v.re() != 0.0f || v.im() != 0.0f;
+        else return dtype_cast<Dst>(v.re());
+    }
+    else if constexpr (std::is_same_v<Dst, complex64>) return complex64(dtype_cast<float>(v));
+    else if constexpr (half_pair) return static_cast<Dst>(static_cast<float>(v));
     else return static_cast<Dst>(v);
 }
 
@@ -324,8 +331,8 @@ inline void dispatch_type(dtype type, void *buffer, Func &&function_to_run) {
             function_to_run(static_cast<uint64_t *>(buffer));
             break;
         // Complex64 stays out on purpose: every lambda passed here is compiled for each case, and most
-        // of them (comparisons, casts to float, min/max) have no complex meaning. Complex ops dispatch
-        // through dispatch_complex_type, so any other op gets this error instead of a wrong answer.
+        // of them (comparisons, casts to float, min/max) have no complex meaning. Ops that work on
+        // complex dispatch through dispatch_any_type, so any other op gets this error instead of a wrong answer.
         case dtype::Complex64:
             throw std::runtime_error("Complex64 is not supported by this op");
         default:
@@ -353,20 +360,11 @@ inline void dispatch_float_type(dtype type, void *buffer, Func &&function_to_run
     }
 }
 
-// The Complex64 counterpart of dispatch_type, for ops where complex math is meaningful. Those ops
-// branch on is_complex(type) and send the same lambda here instead of to dispatch_type.
+// dispatch_type plus Complex64, for ops where complex math is meaningful (arithmetic, cross, casts).
 template <typename Func>
-inline void dispatch_complex_type(dtype type, void *buffer, Func &&function_to_run) {
-    if (!buffer)
-        return;
-
-    switch (type) {
-        case dtype::Complex64:
-            function_to_run(static_cast<complex64 *>(buffer));
-            break;
-        default:
-            throw std::runtime_error("dispatch_complex_type: expected a Complex64 matrix");
-    }
+inline void dispatch_any_type(dtype type, void *buffer, Func &&function_to_run) {
+    if (type != dtype::Complex64) return dispatch_type(type, buffer, function_to_run);
+    if (buffer) function_to_run(static_cast<complex64 *>(buffer));
 }
 
 // dispatch_type for ops that only move elements and never look at their value (pad, take, scatter
@@ -646,12 +644,16 @@ public:
     
     template <typename T>
     static matrix scalar(T val, dtype type = dtype_from_type<T>()) {
+        if constexpr (std::is_same_v<T, complex64>) {
+            if (type != dtype::Complex64)
+                throw std::invalid_argument("matrix::scalar: a complex64 value needs dtype::Complex64");
+        }
         matrix s(0, type);
         s.total_size = 1;
         s.flags = 0;
         s.buffer = new uint8_t[dtype_size(type)];
-        
-        dispatch_type(type, s.buffer, [&](auto* typed_buffer) {
+
+        dispatch_any_type(type, s.buffer, [&](auto* typed_buffer) {
             using BufT = std::decay_t<decltype(*typed_buffer)>;
             *typed_buffer = dtype_cast<BufT>(val);
         });
@@ -1383,7 +1385,7 @@ public:
         auto res = collapse_dims(inMat.shape(), outMat.strides(), inMat.strides(),
                                  inMat.dims, INT32_MAX);
         auto cdims = res.out_dims;
-        dispatch_type(inMat.type, inMat.buffer, [&](auto *in_data) {
+        dispatch_size(inMat.type, inMat.buffer, [&](auto *in_data) {   // same dtype: bits only, so Complex64 too
             using T = std::decay_t<decltype(*in_data)>;
             T *out_data = static_cast<T *>(outMat.buffer) + offset;
             // us stands for unsafe and fast subscripting so it doesnt suppor negative
@@ -1483,8 +1485,8 @@ public:
         auto res = collapse_dims(inMat.shape(), outMat.strides(), inMat.strides(),
                                  inMat.dims, INT32_MAX);
         auto cdims = res.out_dims;
-        dispatch_type(outMat.type, outMat.buffer, [&](auto *out_data) {
-            dispatch_type(inMat.type, inMat.buffer, [&](auto *in_data) {
+        dispatch_any_type(outMat.type, outMat.buffer, [&](auto *out_data) {
+            dispatch_any_type(inMat.type, inMat.buffer, [&](auto *in_data) {
                 using DstT = std::decay_t<decltype(*out_data)>;
                 out_data = out_data + offset;
                 // us stands for unsafe and fast subscripting so it doesnt suppor
