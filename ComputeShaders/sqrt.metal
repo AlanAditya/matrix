@@ -61,4 +61,5 @@ template <typename T>
 
 INSTANTIATE_SQRT_ND(0, float)
 INSTANTIATE_SQRT_ND(1, half)
+INSTANTIATE_SQRT_ND(10, bfloat)
 INSTANTIATE_SQRT_ND(9, complex64)

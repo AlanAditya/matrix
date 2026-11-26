@@ -12,6 +12,7 @@
 @import Utils;
 @import GPUManager;
 #include "matrix.h"
+#include "dtype.cpp"
 #include "primitives.cpp"
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
@@ -104,9 +105,6 @@
 //     return sizes[static_cast<size_t>(d)];
 // }
 
-dtype promote_types(dtype a, dtype b) {
-    return type_rules[static_cast<int>(a)][static_cast<int>(b)];
-}
 //
 // struct SharedArrayDescriptor {
 //     std::atomic<uint32_t> refCount;
@@ -6023,7 +6021,7 @@ matrix matrix::abs(const matrix& input) {
 }
 
 matrix matrix::log(const matrix& input) {
-    dtype out_type = promote_types(input.type, dtype::Float16);
+    dtype out_type = at_least_float(input.type);
     matrix promoted = (input.type != out_type) ? input.astype(out_type, true) : input;
     matrix output(promoted.dims, promoted.type);
     memcpy(output.shape(), promoted.shape(), promoted.dims * sizeof(size_m));
@@ -6101,10 +6099,10 @@ void matrix::log(matrix& output, ExecutionDevice exec_device) {
 
         [commandEncoder dispatchThreads:_dispatchExecutionSize threadsPerThreadgroup:threadgroup_for_grid(_dispatchExecutionSize, pipeline.maxTotalThreadsPerThreadgroup)];
     } else {
-        // CPU fallback mapping. Unqualified log: std::log for Float / Float16, log(complex64) for Complex64.
+        // CPU fallback mapping. Unqualified log: elem::log for Float / Float16 / BFloat16, log(complex64) for Complex64.
         auto log_cpu = [&](auto *out_data) {
             using T = std::decay_t<decltype(*out_data)>;
-            using std::log;
+            using elem::log;
                 T* in_data = (T*)buffer;
                 if (cdims == 0) {
                     out_data[0] = log(in_data[0]);
@@ -6284,7 +6282,7 @@ void matrix::abs(matrix& output, ExecutionDevice exec_device) {
 
 
 matrix matrix::sin(const matrix& input) {
-    dtype out_type = promote_types(input.type, dtype::Float16);
+    dtype out_type = at_least_float(input.type);
     matrix promoted = (input.type != out_type) ? input.astype(out_type, true) : input;
     matrix output(promoted.dims, promoted.type);
     memcpy(output.shape(), promoted.shape(), promoted.dims * sizeof(size_m));
@@ -6367,12 +6365,12 @@ void matrix::sin(matrix& output, ExecutionDevice exec_device) {
             using T = std::decay_t<decltype(*out_data)>;
                 T* in_data = (T*)buffer;
                 if (cdims == 0) {
-                    out_data[0] = std::sin(in_data[0]);
+                    out_data[0] = elem::sin(in_data[0]);
                 } else if (cdims == 1) {
                     size_m out_stride = res.stridesA[0];
                     size_m in_stride = res.stridesB[0];
                     for (size_m i = 0; i < res.shape[0]; i++) {
-                        out_data[i * out_stride] = std::sin(in_data[i * in_stride]);
+                        out_data[i * out_stride] = elem::sin(in_data[i * in_stride]);
                     }
                 } else if (cdims == 2) {
                     size_m out_stride0 = res.stridesA[0];
@@ -6381,7 +6379,7 @@ void matrix::sin(matrix& output, ExecutionDevice exec_device) {
                     size_m in_stride1 = res.stridesB[1];
                     for (size_m i = 0; i < res.shape[0]; i++) {
                         for (size_m j = 0; j < res.shape[1]; j++) {
-                            out_data[i * out_stride0 + j * out_stride1] = std::sin(in_data[i * in_stride0 + j * in_stride1]);
+                            out_data[i * out_stride0 + j * out_stride1] = elem::sin(in_data[i * in_stride0 + j * in_stride1]);
                         }
                     }
                 } else if (cdims == 3) {
@@ -6394,7 +6392,7 @@ void matrix::sin(matrix& output, ExecutionDevice exec_device) {
                     for (size_m i = 0; i < res.shape[0]; i++) {
                         for (size_m j = 0; j < res.shape[1]; j++) {
                             for (size_m k = 0; k < res.shape[2]; k++) {
-                                out_data[i * out_stride0 + j * out_stride1 + k * out_stride2] = std::sin(in_data[i * in_stride0 + j * in_stride1 + k * in_stride2]);
+                                out_data[i * out_stride0 + j * out_stride1 + k * out_stride2] = elem::sin(in_data[i * in_stride0 + j * in_stride1 + k * in_stride2]);
                             }
                         }
                     }
@@ -6409,7 +6407,7 @@ void matrix::sin(matrix& output, ExecutionDevice exec_device) {
                             dst_idx += idx * res.stridesA[i];
                             rem /= res.shape[i];
                         }
-                        out_data[dst_idx] = std::sin(in_data[src_idx]);
+                        out_data[dst_idx] = elem::sin(in_data[src_idx]);
                     }
                 }
         });
@@ -6417,7 +6415,7 @@ void matrix::sin(matrix& output, ExecutionDevice exec_device) {
 }
 
 matrix matrix::cos(const matrix& input) {
-    dtype out_type = promote_types(input.type, dtype::Float16);
+    dtype out_type = at_least_float(input.type);
     matrix promoted = (input.type != out_type) ? input.astype(out_type, true) : input;
     matrix output(promoted.dims, promoted.type);
     memcpy(output.shape(), promoted.shape(), promoted.dims * sizeof(size_m));
@@ -6500,12 +6498,12 @@ void matrix::cos(matrix& output, ExecutionDevice exec_device) {
             using T = std::decay_t<decltype(*out_data)>;
                 T* in_data = (T*)buffer;
                 if (cdims == 0) {
-                    out_data[0] = std::cos(in_data[0]);
+                    out_data[0] = elem::cos(in_data[0]);
                 } else if (cdims == 1) {
                     size_m out_stride = res.stridesA[0];
                     size_m in_stride = res.stridesB[0];
                     for (size_m i = 0; i < res.shape[0]; i++) {
-                        out_data[i * out_stride] = std::cos(in_data[i * in_stride]);
+                        out_data[i * out_stride] = elem::cos(in_data[i * in_stride]);
                     }
                 } else if (cdims == 2) {
                     size_m out_stride0 = res.stridesA[0];
@@ -6514,7 +6512,7 @@ void matrix::cos(matrix& output, ExecutionDevice exec_device) {
                     size_m in_stride1 = res.stridesB[1];
                     for (size_m i = 0; i < res.shape[0]; i++) {
                         for (size_m j = 0; j < res.shape[1]; j++) {
-                            out_data[i * out_stride0 + j * out_stride1] = std::cos(in_data[i * in_stride0 + j * in_stride1]);
+                            out_data[i * out_stride0 + j * out_stride1] = elem::cos(in_data[i * in_stride0 + j * in_stride1]);
                         }
                     }
                 } else if (cdims == 3) {
@@ -6527,7 +6525,7 @@ void matrix::cos(matrix& output, ExecutionDevice exec_device) {
                     for (size_m i = 0; i < res.shape[0]; i++) {
                         for (size_m j = 0; j < res.shape[1]; j++) {
                             for (size_m k = 0; k < res.shape[2]; k++) {
-                                out_data[i * out_stride0 + j * out_stride1 + k * out_stride2] = std::cos(in_data[i * in_stride0 + j * in_stride1 + k * in_stride2]);
+                                out_data[i * out_stride0 + j * out_stride1 + k * out_stride2] = elem::cos(in_data[i * in_stride0 + j * in_stride1 + k * in_stride2]);
                             }
                         }
                     }
@@ -6542,7 +6540,7 @@ void matrix::cos(matrix& output, ExecutionDevice exec_device) {
                             dst_idx += idx * res.stridesA[i];
                             rem /= res.shape[i];
                         }
-                        out_data[dst_idx] = std::cos(in_data[src_idx]);
+                        out_data[dst_idx] = elem::cos(in_data[src_idx]);
                     }
                 }
         });
@@ -6550,7 +6548,7 @@ void matrix::cos(matrix& output, ExecutionDevice exec_device) {
 }
 
 matrix matrix::tan(const matrix& input) {
-    dtype out_type = promote_types(input.type, dtype::Float16);
+    dtype out_type = at_least_float(input.type);
     matrix promoted = (input.type != out_type) ? input.astype(out_type, true) : input;
     matrix output(promoted.dims, promoted.type);
     memcpy(output.shape(), promoted.shape(), promoted.dims * sizeof(size_m));
@@ -6633,12 +6631,12 @@ void matrix::tan(matrix& output, ExecutionDevice exec_device) {
             using T = std::decay_t<decltype(*out_data)>;
                 T* in_data = (T*)buffer;
                 if (cdims == 0) {
-                    out_data[0] = std::tan(in_data[0]);
+                    out_data[0] = elem::tan(in_data[0]);
                 } else if (cdims == 1) {
                     size_m out_stride = res.stridesA[0];
                     size_m in_stride = res.stridesB[0];
                     for (size_m i = 0; i < res.shape[0]; i++) {
-                        out_data[i * out_stride] = std::tan(in_data[i * in_stride]);
+                        out_data[i * out_stride] = elem::tan(in_data[i * in_stride]);
                     }
                 } else if (cdims == 2) {
                     size_m out_stride0 = res.stridesA[0];
@@ -6647,7 +6645,7 @@ void matrix::tan(matrix& output, ExecutionDevice exec_device) {
                     size_m in_stride1 = res.stridesB[1];
                     for (size_m i = 0; i < res.shape[0]; i++) {
                         for (size_m j = 0; j < res.shape[1]; j++) {
-                            out_data[i * out_stride0 + j * out_stride1] = std::tan(in_data[i * in_stride0 + j * in_stride1]);
+                            out_data[i * out_stride0 + j * out_stride1] = elem::tan(in_data[i * in_stride0 + j * in_stride1]);
                         }
                     }
                 } else if (cdims == 3) {
@@ -6660,7 +6658,7 @@ void matrix::tan(matrix& output, ExecutionDevice exec_device) {
                     for (size_m i = 0; i < res.shape[0]; i++) {
                         for (size_m j = 0; j < res.shape[1]; j++) {
                             for (size_m k = 0; k < res.shape[2]; k++) {
-                                out_data[i * out_stride0 + j * out_stride1 + k * out_stride2] = std::tan(in_data[i * in_stride0 + j * in_stride1 + k * in_stride2]);
+                                out_data[i * out_stride0 + j * out_stride1 + k * out_stride2] = elem::tan(in_data[i * in_stride0 + j * in_stride1 + k * in_stride2]);
                             }
                         }
                     }
@@ -6675,7 +6673,7 @@ void matrix::tan(matrix& output, ExecutionDevice exec_device) {
                             dst_idx += idx * res.stridesA[i];
                             rem /= res.shape[i];
                         }
-                        out_data[dst_idx] = std::tan(in_data[src_idx]);
+                        out_data[dst_idx] = elem::tan(in_data[src_idx]);
                     }
                 }
         });
@@ -6683,7 +6681,7 @@ void matrix::tan(matrix& output, ExecutionDevice exec_device) {
 }
 
 matrix matrix::tanh(const matrix& input) {
-    dtype out_type = promote_types(input.type, dtype::Float16);
+    dtype out_type = at_least_float(input.type);
     matrix promoted = (input.type != out_type) ? input.astype(out_type, true) : input;
     matrix output(promoted.dims, promoted.type);
     memcpy(output.shape(), promoted.shape(), promoted.dims * sizeof(size_m));
@@ -6766,12 +6764,12 @@ void matrix::tanh(matrix& output, ExecutionDevice exec_device) {
             using T = std::decay_t<decltype(*out_data)>;
                 T* in_data = (T*)buffer;
                 if (cdims == 0) {
-                    out_data[0] = std::tanh(in_data[0]);
+                    out_data[0] = elem::tanh(in_data[0]);
                 } else if (cdims == 1) {
                     size_m out_stride = res.stridesA[0];
                     size_m in_stride = res.stridesB[0];
                     for (size_m i = 0; i < res.shape[0]; i++) {
-                        out_data[i * out_stride] = std::tanh(in_data[i * in_stride]);
+                        out_data[i * out_stride] = elem::tanh(in_data[i * in_stride]);
                     }
                 } else if (cdims == 2) {
                     size_m out_stride0 = res.stridesA[0];
@@ -6780,7 +6778,7 @@ void matrix::tanh(matrix& output, ExecutionDevice exec_device) {
                     size_m in_stride1 = res.stridesB[1];
                     for (size_m i = 0; i < res.shape[0]; i++) {
                         for (size_m j = 0; j < res.shape[1]; j++) {
-                            out_data[i * out_stride0 + j * out_stride1] = std::tanh(in_data[i * in_stride0 + j * in_stride1]);
+                            out_data[i * out_stride0 + j * out_stride1] = elem::tanh(in_data[i * in_stride0 + j * in_stride1]);
                         }
                     }
                 } else if (cdims == 3) {
@@ -6793,7 +6791,7 @@ void matrix::tanh(matrix& output, ExecutionDevice exec_device) {
                     for (size_m i = 0; i < res.shape[0]; i++) {
                         for (size_m j = 0; j < res.shape[1]; j++) {
                             for (size_m k = 0; k < res.shape[2]; k++) {
-                                out_data[i * out_stride0 + j * out_stride1 + k * out_stride2] = std::tanh(in_data[i * in_stride0 + j * in_stride1 + k * in_stride2]);
+                                out_data[i * out_stride0 + j * out_stride1 + k * out_stride2] = elem::tanh(in_data[i * in_stride0 + j * in_stride1 + k * in_stride2]);
                             }
                         }
                     }
@@ -6808,7 +6806,7 @@ void matrix::tanh(matrix& output, ExecutionDevice exec_device) {
                             dst_idx += idx * res.stridesA[i];
                             rem /= res.shape[i];
                         }
-                        out_data[dst_idx] = std::tanh(in_data[src_idx]);
+                        out_data[dst_idx] = elem::tanh(in_data[src_idx]);
                     }
                 }
         });
@@ -6816,7 +6814,7 @@ void matrix::tanh(matrix& output, ExecutionDevice exec_device) {
 }
 
 matrix matrix::sqrt(const matrix& input) {
-    dtype out_type = promote_types(input.type, dtype::Float16);
+    dtype out_type = at_least_float(input.type);
     matrix promoted = (input.type != out_type) ? input.astype(out_type, true) : input;
     matrix output(promoted.dims, promoted.type);
     memcpy(output.shape(), promoted.shape(), promoted.dims * sizeof(size_m));
@@ -6894,10 +6892,10 @@ void matrix::sqrt(matrix& output, ExecutionDevice exec_device) {
 
         [commandEncoder dispatchThreads:_dispatchExecutionSize threadsPerThreadgroup:threadgroup_for_grid(_dispatchExecutionSize, pipeline.maxTotalThreadsPerThreadgroup)];
     } else {
-        // CPU fallback mapping. Unqualified sqrt: std::sqrt for Float / Float16, sqrt(complex64) for Complex64.
+        // CPU fallback mapping. Unqualified sqrt: elem::sqrt for Float / Float16 / BFloat16, sqrt(complex64) for Complex64.
         auto sqrt_cpu = [&](auto *out_data) {
             using T = std::decay_t<decltype(*out_data)>;
-            using std::sqrt;
+            using elem::sqrt;
                 T* in_data = (T*)buffer;
                 if (cdims == 0) {
                     out_data[0] = sqrt(in_data[0]);
@@ -6952,7 +6950,7 @@ void matrix::sqrt(matrix& output, ExecutionDevice exec_device) {
 }
 
 matrix matrix::exp(const matrix& input) {
-    dtype out_type = promote_types(input.type, dtype::Float16);
+    dtype out_type = at_least_float(input.type);
     matrix promoted = (input.type != out_type) ? input.astype(out_type, true) : input;
     matrix output(promoted.dims, promoted.type);
     memcpy(output.shape(), promoted.shape(), promoted.dims * sizeof(size_m));
@@ -7035,12 +7033,12 @@ void matrix::exp(matrix& output, ExecutionDevice exec_device) {
             using T = std::decay_t<decltype(*out_data)>;
                 T* in_data = (T*)buffer;
                 if (cdims == 0) {
-                    out_data[0] = std::exp(in_data[0]);
+                    out_data[0] = elem::exp(in_data[0]);
                 } else if (cdims == 1) {
                     size_m out_stride = res.stridesA[0];
                     size_m in_stride = res.stridesB[0];
                     for (size_m i = 0; i < res.shape[0]; i++) {
-                        out_data[i * out_stride] = std::exp(in_data[i * in_stride]);
+                        out_data[i * out_stride] = elem::exp(in_data[i * in_stride]);
                     }
                 } else if (cdims == 2) {
                     size_m out_stride0 = res.stridesA[0];
@@ -7049,7 +7047,7 @@ void matrix::exp(matrix& output, ExecutionDevice exec_device) {
                     size_m in_stride1 = res.stridesB[1];
                     for (size_m i = 0; i < res.shape[0]; i++) {
                         for (size_m j = 0; j < res.shape[1]; j++) {
-                            out_data[i * out_stride0 + j * out_stride1] = std::exp(in_data[i * in_stride0 + j * in_stride1]);
+                            out_data[i * out_stride0 + j * out_stride1] = elem::exp(in_data[i * in_stride0 + j * in_stride1]);
                         }
                     }
                 } else if (cdims == 3) {
@@ -7062,7 +7060,7 @@ void matrix::exp(matrix& output, ExecutionDevice exec_device) {
                     for (size_m i = 0; i < res.shape[0]; i++) {
                         for (size_m j = 0; j < res.shape[1]; j++) {
                             for (size_m k = 0; k < res.shape[2]; k++) {
-                                out_data[i * out_stride0 + j * out_stride1 + k * out_stride2] = std::exp(in_data[i * in_stride0 + j * in_stride1 + k * in_stride2]);
+                                out_data[i * out_stride0 + j * out_stride1 + k * out_stride2] = elem::exp(in_data[i * in_stride0 + j * in_stride1 + k * in_stride2]);
                             }
                         }
                     }
@@ -7077,7 +7075,7 @@ void matrix::exp(matrix& output, ExecutionDevice exec_device) {
                             dst_idx += idx * res.stridesA[i];
                             rem /= res.shape[i];
                         }
-                        out_data[dst_idx] = std::exp(in_data[src_idx]);
+                        out_data[dst_idx] = elem::exp(in_data[src_idx]);
                     }
                 }
         });

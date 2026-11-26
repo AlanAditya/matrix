@@ -61,5 +61,6 @@ template <typename T>
 
 INSTANTIATE_EXP_ND(0, float)
 INSTANTIATE_EXP_ND(1, half)
+INSTANTIATE_EXP_ND(10, bfloat)
 
 

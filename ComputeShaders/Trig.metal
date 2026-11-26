@@ -77,6 +77,7 @@ template <typename T>
 
 INSTANTIATE_SIN_ND(0, float)
 INSTANTIATE_SIN_ND(1, half)
+INSTANTIATE_SIN_ND(10, bfloat)
 
 // 1D Optimized Cos
 template <typename T>
@@ -122,6 +123,7 @@ template <typename T>
 
 INSTANTIATE_COS_ND(0, float)
 INSTANTIATE_COS_ND(1, half)
+INSTANTIATE_COS_ND(10, bfloat)
 
 // 1D Optimized Tan
 template <typename T>
@@ -167,6 +169,7 @@ template <typename T>
 
 INSTANTIATE_TAN_ND(0, float)
 INSTANTIATE_TAN_ND(1, half)
+INSTANTIATE_TAN_ND(10, bfloat)
 
 // The default fast-math tanh overflows to NaN for large positive inputs (e.g. tanh(50)), so
 // use the precise one, in float so half gets the same behaviour.
@@ -217,6 +220,7 @@ template <typename T>
 
 INSTANTIATE_TANH_ND(0, float)
 INSTANTIATE_TANH_ND(1, half)
+INSTANTIATE_TANH_ND(10, bfloat)
 
 
 // Preserve IEEE special-value behavior for inverse trigonometry under fast math.
