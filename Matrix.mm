@@ -3599,10 +3599,8 @@ void matrix::CopyToTexture(id<MTLTexture> texture, Execution exec) {
     MTLRegion region = MTLRegionMake2D(0, 0, width, height);
     
     NSUInteger bytesPerRow = strides()[0] * dtype_size(type);
-    size_t source_offset = 0;
-    if (flags & NON_OWNERSHIP_FLAG) {
-        source_offset = (uint8_t *)buffer - (uint8_t *)metalBuffer.contents;
-    }
+    // 0 unless buffer points into the MTLBuffer (a view, or a copy of one)
+    size_t source_offset = (uint8_t *)buffer - (uint8_t *)metalBuffer.contents;
     
     id<MTLCommandBuffer> commandBuffer = GlobalGPUManager.getCommandBuffer();
     GlobalGPUManager.endCommandEncoding();
@@ -8642,6 +8640,9 @@ matrix::matrix(const matrix &other) {
             array_desc.shared_arr_desc->refCount.fetch_add(1,
                                                            std::memory_order_relaxed);
         }
+        // A copy of a view is a plain handle on the same data: assigning to it rebinds instead of writing
+        // into the source. A tapeless, uncounted view keeps the flag: there it also means "don't delete[]".
+        if (other.tape || other.refCount) flags &= ~NON_OWNERSHIP_FLAG;
         
     } else {
         // =======================================================
@@ -8833,7 +8834,7 @@ matrix &matrix::operator=(const matrix &other) & {
         }
         buffer = other.buffer;
         metalBuffer = other.metalBuffer;
-        flags = other.flags;
+        flags = other.flags & ~NON_OWNERSHIP_FLAG;   // a copy of a view is a handle, not a view (see the copy constructor)
         return *this;
     }
 
@@ -8843,6 +8844,7 @@ matrix &matrix::operator=(const matrix &other) & {
         metalBuffer = other.metalBuffer;
         refCount = other.refCount;
         refCount->fetch_add(1);
+        flags = other.flags & ~NON_OWNERSHIP_FLAG;   // carry NON_CONTIGUOUS_FLAG with the strides; a handle, not a view
         return *this;
     }
 
