@@ -8717,10 +8717,18 @@ void matrix::commit_metal() {
     }
 }
 void matrix::compile_cpu() {
-    if (tape) tape->eval_cpu(*this, EvalType::COMPILE_TRACE);
+    if (!tape) return;
+    uint64_t outer = compile_pass;   // restored on return, for a compile nested in another
+    compile_pass = ++global_epoch;
+    tape->eval_cpu(*this, EvalType::COMPILE_TRACE);
+    compile_pass = outer;
 }
 void matrix::compile_metal() {
-    if (tape) tape->eval_metal(*this, EvalType::COMPILE_TRACE);
+    if (!tape) return;
+    uint64_t outer = compile_pass;
+    compile_pass = ++global_epoch;
+    tape->eval_metal(*this, EvalType::COMPILE_TRACE);
+    compile_pass = outer;
 }
 void matrix::execute_cpu() {
     if (tape) tape->eval_cpu(*this, EvalType::EXEC_TRACE);

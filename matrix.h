@@ -135,6 +135,9 @@ template <typename T> struct init_list_base<std::initializer_list<T>> {
 #include <atomic>
 
 inline std::atomic<uint64_t> global_epoch{1};
+// The compile running on this thread: an id from ++global_epoch, set by compile_cpu/compile_metal.
+// The input gate skips a node this compile already visited (recurse(), primitives.cpp).
+inline thread_local uint64_t compile_pass = 0;
 
 class Primitive;
 class StackPrimitive;

@@ -169,7 +169,7 @@ Partition of responsibility: a matrix with a tape is an instance, and its buffer
 **The rule:** everything that allocates or wraps goes **before** the `if (eval_type == EvalType::COMPILE_TRACE) return;` in each primitive. After it there's only `if (evaluated) return; else evaluated = true;` and the kernel call. EXECUTE must never allocate, build a wrapper or grow a refcount.
 
 - **No early `COMPILE_TRACE` return on a sub-path.** An extra `if (COMPILE_TRACE) return;` inside the cache-hit branch skipped the wrapper build during compile and pushed it into the first execute (§9, bug 2). There is exactly one `COMPILE_TRACE` return per `eval_metal`.
-- **Re-running** a graph: execute sets `evaluated = true`, so call `clear_trace_checks()` before the next `execute_*` (`CompiledNodePrimitive` does `execute_*` then `clear_trace_checks()`).
+- **Re-running** a graph: execute sets `evaluated = true`, so call `clear_trace_checks()` before the next `execute_*` (`CompiledNodePrimitive` does `execute_*` then `clear_trace_checks()`). A primitive's `clear_trace_checks()` sets its own `evaluated = false` first, then recurses only into inputs that are still evaluated (`if (in.tape && in.tape->evaluated)`): a shared node is cleared by its first parent, and the others stop there. Unconditional recursion re-walked shared subgraphs, 2^depth visits for a chain of diamonds, on every JIT call. It stops at an unevaluated node, so an evaluated node below one is left as is; after a full execute there is none.
 
 ---
 
@@ -181,7 +181,7 @@ void eval_metal(matrix& out, EvalType eval_type) override {
     //     writes through this handle), recurse into unevaluated inputs, otherwise give an
     //     already-evaluated (e.g. CPU-evaluated) input a wrapper if it's big enough to need one.
     a.update_from_trace();
-    if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); }
+    if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); }   // once per execute, once per compile
     else { ensure_metal_buffer(a); }
 
     // (2) Output memory: take it from the tape cache, or allocate once and fill the (empty) cache.
@@ -342,7 +342,8 @@ Bugs 5 and 6 were verified standalone with a live-descriptor counter: before the
 ## 10. Checklist for writing or changing a primitive
 
 - [ ] Constructor wraps inputs in `ensure_graph_ready()`.
-- [ ] Inputs (both devices): `update_from_trace()` **first**, then evaluate through it if `in.tape && !in.tape->evaluated`; on Metal, else `ensure_metal_buffer()`.
+- [ ] `clear_trace_checks()`: `evaluated = false`, then recurse only into inputs with `in.tape && in.tape->evaluated`.
+- [ ] Inputs (both devices): `update_from_trace()` **first**, then `if (recurse(in, eval_type))` evaluate through it; on Metal, else `ensure_metal_buffer()`. Never the bare `!in.tape->evaluated` check: a compile would re-walk shared subgraphs.
 - [ ] Output setup (allocation, refcount, wrapper) is all **before** the single `COMPILE_TRACE` return, with no early return on a sub-path.
 - [ ] **Owning:** allocate once, fill the empty cache directly, and include the `if (!out_metal_buffer)` guard with its comment.
 - [ ] **View:** borrow the parent's buffer at the offset, `get_borrowed_input()` returns `&input`, use the inherit hand-off, never `buildMetalBuffer()`, rebind check against `parent + offset`, rebind cache via `update_cache()`.

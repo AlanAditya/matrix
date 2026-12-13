@@ -107,6 +107,18 @@ public:
     virtual bool invalidate_pass(uint64_t current_pass_id) = 0;
 };
 
+// The input gate in every eval: evaluate through `in` unless its node is already evaluated or,
+// in a compile, this compile already visited it (a diamond's second parent). Compile never sets
+// `evaluated`, so without the mark every parent re-walked the shared subgraph: 2^depth visits.
+// The skipped parent's handle still gets the buffer: it synced with update_from_trace() first.
+static bool recurse(matrix& in, EvalType t) {
+    if (!in.tape || in.tape->evaluated) return false;
+    if (t != EvalType::COMPILE_TRACE) return true;
+    if (in.tape->last_visited_pass_id == (int64_t)compile_pass) return false;
+    in.tape->last_visited_pass_id = (int64_t)compile_pass;
+    return true;
+}
+
 class SwapLeafPrimitive : public Primitive {
     
 public:
@@ -197,9 +209,9 @@ public:
 
     void eval_cpu(matrix& out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); }
         kernel.update_from_trace();
-        if (kernel.tape && !kernel.tape->evaluated) { kernel.tape->eval_cpu(kernel, eval_type); }
+        if (recurse(kernel, eval_type)) { kernel.tape->eval_cpu(kernel, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -235,11 +247,11 @@ public:
 
     void eval_metal(matrix& out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         kernel.update_from_trace();
-        if (kernel.tape && !kernel.tape->evaluated) { kernel.tape->eval_metal(kernel, eval_type); } else {
+        if (recurse(kernel, eval_type)) { kernel.tape->eval_metal(kernel, eval_type); } else {
             ensure_metal_buffer(kernel);
         }
         if (!out.buffer) {
@@ -436,9 +448,9 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (recurse(a, eval_type)) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
+        if (recurse(b, eval_type)) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -466,11 +478,11 @@ public:
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
+        if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
+        if (recurse(b, eval_type)) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -569,8 +581,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) { a.tape->clear_trace_checks(); }
-        if (b.tape) { b.tape->clear_trace_checks(); }
+        if (a.tape && a.tape->evaluated) { a.tape->clear_trace_checks(); }
+        if (b.tape && b.tape->evaluated) { b.tape->clear_trace_checks(); }
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override {
@@ -597,9 +609,9 @@ class SubtractionPrimitive : public Primitive {
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (recurse(a, eval_type)) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
+        if (recurse(b, eval_type)) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -625,11 +637,11 @@ class SubtractionPrimitive : public Primitive {
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
+        if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
+        if (recurse(b, eval_type)) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -726,8 +738,8 @@ class SubtractionPrimitive : public Primitive {
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) { a.tape->clear_trace_checks(); }
-        if (b.tape) { b.tape->clear_trace_checks(); }
+        if (a.tape && a.tape->evaluated) { a.tape->clear_trace_checks(); }
+        if (b.tape && b.tape->evaluated) { b.tape->clear_trace_checks(); }
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override {
@@ -753,9 +765,9 @@ class MultiplicationPrimitive : public Primitive {
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (recurse(a, eval_type)) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
+        if (recurse(b, eval_type)) { b.tape->eval_cpu(b, eval_type); }
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -780,11 +792,11 @@ class MultiplicationPrimitive : public Primitive {
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
+        if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
+        if (recurse(b, eval_type)) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -888,8 +900,8 @@ class MultiplicationPrimitive : public Primitive {
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) { a.tape->clear_trace_checks(); }
-        if (b.tape) { b.tape->clear_trace_checks(); }
+        if (a.tape && a.tape->evaluated) { a.tape->clear_trace_checks(); }
+        if (b.tape && b.tape->evaluated) { b.tape->clear_trace_checks(); }
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override {
@@ -916,9 +928,9 @@ class DivisionPrimitive : public Primitive {
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (recurse(a, eval_type)) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
+        if (recurse(b, eval_type)) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -944,11 +956,11 @@ class DivisionPrimitive : public Primitive {
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
+        if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
+        if (recurse(b, eval_type)) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -1048,8 +1060,8 @@ class DivisionPrimitive : public Primitive {
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) { a.tape->clear_trace_checks(); }
-        if (b.tape) { b.tape->clear_trace_checks(); }
+        if (a.tape && a.tape->evaluated) { a.tape->clear_trace_checks(); }
+        if (b.tape && b.tape->evaluated) { b.tape->clear_trace_checks(); }
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override {
@@ -1077,7 +1089,7 @@ public:
     void eval_cpu(matrix &out, EvalType eval_type) override {
         for (size_t i = 0; i < inputs.size(); i++) {
             inputs[i].update_from_trace();
-            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_cpu(inputs[i], eval_type); }
+            if (recurse(inputs[i], eval_type)) { inputs[i].tape->eval_cpu(inputs[i], eval_type); }
         }
 
         if (!out.buffer) {
@@ -1106,7 +1118,7 @@ public:
     void eval_metal(matrix &out, EvalType eval_type) override {
         for (size_t i = 0; i < inputs.size(); i++) {
             inputs[i].update_from_trace();
-            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_metal(inputs[i], eval_type); } else {
+            if (recurse(inputs[i], eval_type)) { inputs[i].tape->eval_metal(inputs[i], eval_type); } else {
                 ensure_metal_buffer(inputs[i]);
             }
         }
@@ -1207,7 +1219,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
         for (size_t i = 0; i < inputs.size(); i++) {
-            if (inputs[i].tape) {inputs[i].tape->clear_trace_checks(); }
+            if (inputs[i].tape && inputs[i].tape->evaluated) {inputs[i].tape->clear_trace_checks(); }
         }
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -1227,9 +1239,9 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         re.update_from_trace();
-        if (re.tape && !re.tape->evaluated) { re.tape->eval_cpu(re, eval_type); }
+        if (recurse(re, eval_type)) { re.tape->eval_cpu(re, eval_type); }
         im.update_from_trace();
-        if (im.tape && !im.tape->evaluated) { im.tape->eval_cpu(im, eval_type); }
+        if (recurse(im, eval_type)) { im.tape->eval_cpu(im, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -1255,11 +1267,11 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         re.update_from_trace();
-        if (re.tape && !re.tape->evaluated) { re.tape->eval_metal(re, eval_type); } else {
+        if (recurse(re, eval_type)) { re.tape->eval_metal(re, eval_type); } else {
             ensure_metal_buffer(re);
         }
         im.update_from_trace();
-        if (im.tape && !im.tape->evaluated) { im.tape->eval_metal(im, eval_type); } else {
+        if (recurse(im, eval_type)) { im.tape->eval_metal(im, eval_type); } else {
             ensure_metal_buffer(im);
         }
         if (!out.buffer) {
@@ -1327,8 +1339,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (re.tape) { re.tape->clear_trace_checks(); }
-        if (im.tape) { im.tape->clear_trace_checks(); }
+        if (re.tape && re.tape->evaluated) { re.tape->clear_trace_checks(); }
+        if (im.tape && im.tape->evaluated) { im.tape->clear_trace_checks(); }
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {re, im}; }
@@ -1347,7 +1359,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -1382,7 +1394,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -1453,7 +1465,7 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (input.tape) { input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) { input.tape->clear_trace_checks(); }
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {input}; }
@@ -1472,7 +1484,7 @@ public:
     void eval_cpu(matrix &out, EvalType eval_type) override {
         for (size_t i = 0; i < inputs.size(); i++) {
             inputs[i].update_from_trace();
-            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_cpu(inputs[i], eval_type); }
+            if (recurse(inputs[i], eval_type)) { inputs[i].tape->eval_cpu(inputs[i], eval_type); }
         }
 
         if (!out.buffer) {
@@ -1501,7 +1513,7 @@ public:
     void eval_metal(matrix &out, EvalType eval_type) override {
         for (size_t i = 0; i < inputs.size(); i++) {
             inputs[i].update_from_trace();
-            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_metal(inputs[i], eval_type); } else {
+            if (recurse(inputs[i], eval_type)) { inputs[i].tape->eval_metal(inputs[i], eval_type); } else {
                 ensure_metal_buffer(inputs[i]);
             }
         }
@@ -1602,7 +1614,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
         for (size_t i = 0; i < inputs.size(); i++) {
-            if (inputs[i].tape) {inputs[i].tape->clear_trace_checks(); }
+            if (inputs[i].tape && inputs[i].tape->evaluated) {inputs[i].tape->clear_trace_checks(); }
         }
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -1633,7 +1645,7 @@ public:
     
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -1673,7 +1685,7 @@ public:
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -1782,7 +1794,7 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (input.tape) {input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
         
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -1810,9 +1822,9 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); }
         rhs.update_from_trace();
-        if (rhs.tape && !rhs.tape->evaluated) { rhs.tape->eval_cpu(rhs, eval_type); }
+        if (recurse(rhs, eval_type)) { rhs.tape->eval_cpu(rhs, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -1846,11 +1858,11 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         rhs.update_from_trace();
-        if (rhs.tape && !rhs.tape->evaluated) { rhs.tape->eval_metal(rhs, eval_type); } else {
+        if (recurse(rhs, eval_type)) { rhs.tape->eval_metal(rhs, eval_type); } else {
             ensure_metal_buffer(rhs);
         }
         if (!out.buffer) {
@@ -1953,8 +1965,8 @@ public:
 
     void clear_trace_checks() override {
         evaluated = false;
-        if (input.tape) input.tape->clear_trace_checks();
-        if (rhs.tape) rhs.tape->clear_trace_checks();
+        if (input.tape && input.tape->evaluated) input.tape->clear_trace_checks();
+        if (rhs.tape && rhs.tape->evaluated) rhs.tape->clear_trace_checks();
     }
 
     matrix* get_borrowed_input() override { return nullptr; }
@@ -1986,7 +1998,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -2012,7 +2024,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -2102,7 +2114,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
 
-        if (input.tape) {input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
 
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -2127,7 +2139,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -2153,7 +2165,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -2243,7 +2255,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
 
-        if (input.tape) {input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
 
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -2275,9 +2287,9 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (recurse(a, eval_type)) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
+        if (recurse(b, eval_type)) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -2303,11 +2315,11 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
+        if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
+        if (recurse(b, eval_type)) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -2379,8 +2391,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) { a.tape->clear_trace_checks(); }
-        if (b.tape) { b.tape->clear_trace_checks(); }
+        if (a.tape && a.tape->evaluated) { a.tape->clear_trace_checks(); }
+        if (b.tape && b.tape->evaluated) { b.tape->clear_trace_checks(); }
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {a, b}; }
@@ -2406,9 +2418,9 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         n.update_from_trace();
-        if (n.tape && !n.tape->evaluated) { n.tape->eval_cpu(n, eval_type); }
+        if (recurse(n, eval_type)) { n.tape->eval_cpu(n, eval_type); }
         r.update_from_trace();
-        if (r.tape && !r.tape->evaluated) { r.tape->eval_cpu(r, eval_type); }
+        if (recurse(r, eval_type)) { r.tape->eval_cpu(r, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -2434,11 +2446,11 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         n.update_from_trace();
-        if (n.tape && !n.tape->evaluated) { n.tape->eval_metal(n, eval_type); } else {
+        if (recurse(n, eval_type)) { n.tape->eval_metal(n, eval_type); } else {
             ensure_metal_buffer(n);
         }
         r.update_from_trace();
-        if (r.tape && !r.tape->evaluated) { r.tape->eval_metal(r, eval_type); } else {
+        if (recurse(r, eval_type)) { r.tape->eval_metal(r, eval_type); } else {
             ensure_metal_buffer(r);
         }
         if (!out.buffer) {
@@ -2511,8 +2523,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (n.tape) { n.tape->clear_trace_checks(); }
-        if (r.tape) { r.tape->clear_trace_checks(); }
+        if (n.tape && n.tape->evaluated) { n.tape->clear_trace_checks(); }
+        if (r.tape && r.tape->evaluated) { r.tape->clear_trace_checks(); }
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {n, r}; }
@@ -2540,9 +2552,9 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (recurse(a, eval_type)) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
+        if (recurse(b, eval_type)) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -2568,11 +2580,11 @@ public:
     
     void eval_metal(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
+        if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
+        if (recurse(b, eval_type)) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -2666,8 +2678,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) { a.tape->clear_trace_checks(); }
-        if (b.tape) { b.tape->clear_trace_checks(); }
+        if (a.tape && a.tape->evaluated) { a.tape->clear_trace_checks(); }
+        if (b.tape && b.tape->evaluated) { b.tape->clear_trace_checks(); }
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {a, b}; }
@@ -2695,9 +2707,9 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (recurse(a, eval_type)) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
+        if (recurse(b, eval_type)) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -2723,11 +2735,11 @@ public:
     
     void eval_metal(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
+        if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
+        if (recurse(b, eval_type)) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -2821,8 +2833,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) { a.tape->clear_trace_checks(); }
-        if (b.tape) { b.tape->clear_trace_checks(); }
+        if (a.tape && a.tape->evaluated) { a.tape->clear_trace_checks(); }
+        if (b.tape && b.tape->evaluated) { b.tape->clear_trace_checks(); }
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {a, b}; }
@@ -2843,7 +2855,7 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -2870,7 +2882,7 @@ public:
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -2967,7 +2979,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
 
-        if (input.tape) {input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
 
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -2992,9 +3004,9 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         value.update_from_trace();
-        if (value.tape && !value.tape->evaluated) { value.tape->eval_cpu(value, eval_type); };
+        if (recurse(value, eval_type)) { value.tape->eval_cpu(value, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -3021,11 +3033,11 @@ public:
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         value.update_from_trace();
-        if (value.tape && !value.tape->evaluated) { value.tape->eval_metal(value, eval_type); } else {
+        if (recurse(value, eval_type)) { value.tape->eval_metal(value, eval_type); } else {
             ensure_metal_buffer(value);
         }
         if (!out.buffer) {
@@ -3129,8 +3141,8 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
 
-        if (input.tape) {input.tape->clear_trace_checks(); }
-        if (value.tape) {value.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
+        if (value.tape && value.tape->evaluated) {value.tape->clear_trace_checks(); }
 
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -3158,7 +3170,7 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -3197,7 +3209,7 @@ public:
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -3299,7 +3311,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
 
-        if (input.tape) {input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
 
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -3328,7 +3340,7 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -3379,7 +3391,7 @@ public:
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -3504,7 +3516,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
 
-        if (input.tape) {input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
 
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -3524,7 +3536,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -3550,7 +3562,7 @@ public:
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -3641,7 +3653,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
 
-        if (input.tape) {input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
 
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -3696,7 +3708,7 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -3734,7 +3746,7 @@ public:
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -3837,7 +3849,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
 
-        if (input.tape) {input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
 
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -3862,7 +3874,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         outer_input.update_from_trace();
-        if (outer_input.tape && !outer_input.tape->evaluated) { outer_input.tape->eval_cpu(outer_input, eval_type); }
+        if (recurse(outer_input, eval_type)) { outer_input.tape->eval_cpu(outer_input, eval_type); }
         
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -3909,7 +3921,7 @@ public:
     }
     void eval_metal(matrix &out, EvalType eval_type) override {
         outer_input.update_from_trace();
-        if (outer_input.tape && !outer_input.tape->evaluated) { outer_input.tape->eval_metal(outer_input, eval_type); } else {
+        if (recurse(outer_input, eval_type)) { outer_input.tape->eval_metal(outer_input, eval_type); } else {
             ensure_metal_buffer(outer_input);
         }
         if (!out.buffer) {
@@ -4018,7 +4030,7 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (outer_input.tape) {outer_input.tape->clear_trace_checks(); }
+        if (outer_input.tape && outer_input.tape->evaluated) {outer_input.tape->clear_trace_checks(); }
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override {
@@ -4069,7 +4081,7 @@ public:
     void eval_cpu(matrix &out, EvalType eval_type) override {
         for (auto& o_in : outer_inputs) {
             o_in.update_from_trace();
-            if (o_in.tape && !o_in.tape->evaluated) { o_in.tape->eval_cpu(o_in, eval_type); }
+            if (recurse(o_in, eval_type)) { o_in.tape->eval_cpu(o_in, eval_type); }
         }
         
         for (auto& out_i : outer_outputs) {
@@ -4131,7 +4143,7 @@ public:
     void eval_metal(matrix &out, EvalType eval_type) override {
         for (auto& o_in : outer_inputs) {
             o_in.update_from_trace();
-            if (o_in.tape && !o_in.tape->evaluated) { o_in.tape->eval_metal(o_in, eval_type); } else {
+            if (recurse(o_in, eval_type)) { o_in.tape->eval_metal(o_in, eval_type); } else {
                 ensure_metal_buffer(o_in);
             }
         }
@@ -4248,7 +4260,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
         for (auto& o_in : outer_inputs) {
-            if (o_in.tape) { o_in.tape->clear_trace_checks(); }
+            if (o_in.tape && o_in.tape->evaluated) { o_in.tape->clear_trace_checks(); }
         }
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
@@ -4272,7 +4284,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4299,7 +4311,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -4416,7 +4428,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4443,7 +4455,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -4552,7 +4564,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4576,7 +4588,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -4681,7 +4693,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4707,7 +4719,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -4815,7 +4827,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4840,7 +4852,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -4947,7 +4959,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4972,7 +4984,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -5080,7 +5092,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -5105,7 +5117,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -5213,7 +5225,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -5239,7 +5251,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -5345,7 +5357,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -5371,7 +5383,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -5486,9 +5498,9 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (recurse(a, eval_type)) { a.tape->eval_cpu(a, eval_type); }
         b_transposed.update_from_trace();
-        if (b_transposed.tape && !b_transposed.tape->evaluated) { b_transposed.tape->eval_cpu(b_transposed, eval_type); }
+        if (recurse(b_transposed, eval_type)) { b_transposed.tape->eval_cpu(b_transposed, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -5514,11 +5526,11 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
+        if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
         b_transposed.update_from_trace();
-        if (b_transposed.tape && !b_transposed.tape->evaluated) { b_transposed.tape->eval_metal(b_transposed, eval_type); } else {
+        if (recurse(b_transposed, eval_type)) { b_transposed.tape->eval_metal(b_transposed, eval_type); } else {
             ensure_metal_buffer(b_transposed);
         }
         if (!out.buffer) {
@@ -5622,8 +5634,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) { a.tape->clear_trace_checks(); }
-        if (b_transposed.tape) { b_transposed.tape->clear_trace_checks(); }
+        if (a.tape && a.tape->evaluated) { a.tape->clear_trace_checks(); }
+        if (b_transposed.tape && b_transposed.tape->evaluated) { b_transposed.tape->clear_trace_checks(); }
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {a, b_transposed}; }
@@ -5641,9 +5653,9 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (recurse(a, eval_type)) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
+        if (recurse(b, eval_type)) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -5669,11 +5681,11 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
+        if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
+        if (recurse(b, eval_type)) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -5765,8 +5777,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) { a.tape->clear_trace_checks(); }
-        if (b.tape) { b.tape->clear_trace_checks(); }
+        if (a.tape && a.tape->evaluated) { a.tape->clear_trace_checks(); }
+        if (b.tape && b.tape->evaluated) { b.tape->clear_trace_checks(); }
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {a, b}; }
@@ -5786,7 +5798,7 @@ public:
 
     void eval_cpu(matrix& out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { 
+        if (recurse(input, eval_type)) { 
             if (boundary_exec_device == ExecutionDevice::METAL) {
                 input.tape->eval_metal(input, eval_type);
             } else {
@@ -5823,7 +5835,7 @@ public:
 
     void eval_metal(matrix& out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) {
+        if (recurse(input, eval_type)) {
             if (boundary_exec_device == ExecutionDevice::METAL) {
                 input.tape->eval_metal(input, eval_type);
             } else {
@@ -5929,7 +5941,7 @@ public:
     
     void clear_trace_checks() override {
         evaluated = false;
-        if (input.tape) input.tape->clear_trace_checks();
+        if (input.tape && input.tape->evaluated) input.tape->clear_trace_checks();
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
 };
@@ -5948,9 +5960,9 @@ public:
     
     void eval_cpu(matrix &out, EvalType eval_type) override {
         source.update_from_trace();
-        if (source.tape && !source.tape->evaluated) { source.tape->eval_cpu(source, eval_type); }
+        if (recurse(source, eval_type)) { source.tape->eval_cpu(source, eval_type); }
         indices.update_from_trace();
-        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_cpu(indices, eval_type); }
+        if (recurse(indices, eval_type)) { indices.tape->eval_cpu(indices, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -5976,11 +5988,11 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         source.update_from_trace();
-        if (source.tape && !source.tape->evaluated) { source.tape->eval_metal(source, eval_type); } else {
+        if (recurse(source, eval_type)) { source.tape->eval_metal(source, eval_type); } else {
             ensure_metal_buffer(source);
         }
         indices.update_from_trace();
-        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_metal(indices, eval_type); } else {
+        if (recurse(indices, eval_type)) { indices.tape->eval_metal(indices, eval_type); } else {
             ensure_metal_buffer(indices);
         }
         if (!out.buffer) {
@@ -6078,8 +6090,8 @@ public:
     
     void clear_trace_checks() override {
         evaluated = false;
-        if (source.tape) source.tape->clear_trace_checks();
-        if (indices.tape) indices.tape->clear_trace_checks();
+        if (source.tape && source.tape->evaluated) source.tape->clear_trace_checks();
+        if (indices.tape && indices.tape->evaluated) indices.tape->clear_trace_checks();
     }
     
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override {
@@ -6126,11 +6138,11 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         dst.update_from_trace();
-        if (dst.tape && !dst.tape->evaluated) { dst.tape->eval_cpu(dst, eval_type); }
+        if (recurse(dst, eval_type)) { dst.tape->eval_cpu(dst, eval_type); }
         indices.update_from_trace();
-        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_cpu(indices, eval_type); }
+        if (recurse(indices, eval_type)) { indices.tape->eval_cpu(indices, eval_type); }
         updates.update_from_trace();
-        if (updates.tape && !updates.tape->evaluated) { updates.tape->eval_cpu(updates, eval_type); }
+        if (recurse(updates, eval_type)) { updates.tape->eval_cpu(updates, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -6161,15 +6173,15 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         dst.update_from_trace();
-        if (dst.tape && !dst.tape->evaluated) { dst.tape->eval_metal(dst, eval_type); } else {
+        if (recurse(dst, eval_type)) { dst.tape->eval_metal(dst, eval_type); } else {
             ensure_metal_buffer(dst);
         }
         indices.update_from_trace();
-        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_metal(indices, eval_type); } else {
+        if (recurse(indices, eval_type)) { indices.tape->eval_metal(indices, eval_type); } else {
             ensure_metal_buffer(indices);
         }
         updates.update_from_trace();
-        if (updates.tape && !updates.tape->evaluated) { updates.tape->eval_metal(updates, eval_type); } else {
+        if (recurse(updates, eval_type)) { updates.tape->eval_metal(updates, eval_type); } else {
             ensure_metal_buffer(updates);
         }
         // dst is copied into out with copyGPUinplace, whose blit fast path has no setBytes
@@ -6258,9 +6270,9 @@ public:
 
     void clear_trace_checks() override {
         evaluated = false;
-        if (dst.tape) dst.tape->clear_trace_checks();
-        if (indices.tape) indices.tape->clear_trace_checks();
-        if (updates.tape) updates.tape->clear_trace_checks();
+        if (dst.tape && dst.tape->evaluated) dst.tape->clear_trace_checks();
+        if (indices.tape && indices.tape->evaluated) indices.tape->clear_trace_checks();
+        if (updates.tape && updates.tape->evaluated) updates.tape->clear_trace_checks();
     }
 
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override {
@@ -6296,7 +6308,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -6322,7 +6334,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -6427,9 +6439,9 @@ public:
     
     void eval_cpu(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
+        if (recurse(a, eval_type)) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
+        if (recurse(b, eval_type)) { b.tape->eval_cpu(b, eval_type); }
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -6451,11 +6463,11 @@ public:
     }
     void eval_metal(matrix &out, EvalType eval_type) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
+        if (recurse(a, eval_type)) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
+        if (recurse(b, eval_type)) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -6548,8 +6560,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) { a.tape->clear_trace_checks(); }
-        if (b.tape) { b.tape->clear_trace_checks(); }
+        if (a.tape && a.tape->evaluated) { a.tape->clear_trace_checks(); }
+        if (b.tape && b.tape->evaluated) { b.tape->clear_trace_checks(); }
     }
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     
@@ -6655,7 +6667,7 @@ public:
     void eval_cpu(matrix &out, EvalType eval_type) override {
         for (auto& in : inputs) {
             in.update_from_trace();
-            if (in.tape && !in.tape->evaluated) { in.tape->eval_cpu(in, eval_type); }
+            if (recurse(in, eval_type)) { in.tape->eval_cpu(in, eval_type); }
         }
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -6681,7 +6693,7 @@ public:
     void eval_metal(matrix &out, EvalType eval_type) override {
         for (auto& in : inputs) {
             in.update_from_trace();
-            if (in.tape && !in.tape->evaluated) { in.tape->eval_metal(in, eval_type); } else {
+            if (recurse(in, eval_type)) { in.tape->eval_metal(in, eval_type); } else {
                 ensure_metal_buffer(in);
             }
         }
@@ -6755,7 +6767,7 @@ public:
     void clear_trace_checks() override {
         evaluated = false;
         for (auto& in : inputs) {
-            if (in.tape) { in.tape->clear_trace_checks(); }
+            if (in.tape && in.tape->evaluated) { in.tape->clear_trace_checks(); }
         }
     }
 
@@ -6787,9 +6799,9 @@ public:
 
     void eval_cpu(matrix& out, EvalType t) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
+        if (recurse(a, t)) { a.tape->eval_cpu(a, t); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
+        if (recurse(b, t)) { b.tape->eval_cpu(b, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -6815,11 +6827,11 @@ public:
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
             a.update_from_trace();
-            if (a.tape && !a.tape->evaluated) {
+            if (recurse(a, t)) {
                 a.tape->eval_metal(a, t);
             } else { ensure_metal_buffer(a); }
             b.update_from_trace();
-            if (b.tape && !b.tape->evaluated) {
+            if (recurse(b, t)) {
                 b.tape->eval_metal(b, t);
             } else { ensure_metal_buffer(b); }
         }
@@ -6878,8 +6890,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) a.tape->clear_trace_checks();
-        if (b.tape) b.tape->clear_trace_checks();
+        if (a.tape && a.tape->evaluated) a.tape->clear_trace_checks();
+        if (b.tape && b.tape->evaluated) b.tape->clear_trace_checks();
     }
     matrix vmap(std::function<matrix(const matrix&)>, std::vector<int>) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {a, b}; }
@@ -6902,7 +6914,7 @@ public:
 
     void eval_cpu(matrix& out, EvalType t) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, t); }
+        if (recurse(input, t)) { input.tape->eval_cpu(input, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -6928,7 +6940,7 @@ public:
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
             input.update_from_trace();
-            if (input.tape && !input.tape->evaluated) {
+            if (recurse(input, t)) {
                 input.tape->eval_metal(input, t);
             } else { ensure_metal_buffer(input); }
         }
@@ -6978,7 +6990,7 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (input.tape) input.tape->clear_trace_checks();
+        if (input.tape && input.tape->evaluated) input.tape->clear_trace_checks();
     }
     matrix vmap(std::function<matrix(const matrix&)>, std::vector<int>) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {input}; }
@@ -6997,7 +7009,7 @@ public:
 
     void eval_cpu(matrix& out, EvalType t) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, t); }
+        if (recurse(input, t)) { input.tape->eval_cpu(input, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7023,7 +7035,7 @@ public:
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
             input.update_from_trace();
-            if (input.tape && !input.tape->evaluated) {
+            if (recurse(input, t)) {
                 input.tape->eval_metal(input, t);
             } else { ensure_metal_buffer(input); }
         }
@@ -7073,7 +7085,7 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (input.tape) input.tape->clear_trace_checks();
+        if (input.tape && input.tape->evaluated) input.tape->clear_trace_checks();
     }
     matrix vmap(std::function<matrix(const matrix&)>, std::vector<int>) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {input}; }
@@ -7093,9 +7105,9 @@ public:
 
     void eval_cpu(matrix& out, EvalType t) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
+        if (recurse(a, t)) { a.tape->eval_cpu(a, t); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
+        if (recurse(b, t)) { b.tape->eval_cpu(b, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7121,11 +7133,11 @@ public:
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
             a.update_from_trace();
-            if (a.tape && !a.tape->evaluated) {
+            if (recurse(a, t)) {
                 a.tape->eval_metal(a, t);
             } else { ensure_metal_buffer(a); }
             b.update_from_trace();
-            if (b.tape && !b.tape->evaluated) {
+            if (recurse(b, t)) {
                 b.tape->eval_metal(b, t);
             } else { ensure_metal_buffer(b); }
         }
@@ -7180,8 +7192,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) a.tape->clear_trace_checks();
-        if (b.tape) b.tape->clear_trace_checks();
+        if (a.tape && a.tape->evaluated) a.tape->clear_trace_checks();
+        if (b.tape && b.tape->evaluated) b.tape->clear_trace_checks();
     }
     matrix vmap(std::function<matrix(const matrix&)>, std::vector<int>) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {a, b}; }
@@ -7205,9 +7217,9 @@ public:
 
     void eval_cpu(matrix& out, EvalType t) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
+        if (recurse(a, t)) { a.tape->eval_cpu(a, t); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
+        if (recurse(b, t)) { b.tape->eval_cpu(b, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7233,11 +7245,11 @@ public:
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
             a.update_from_trace();
-            if (a.tape && !a.tape->evaluated) {
+            if (recurse(a, t)) {
                 a.tape->eval_metal(a, t);
             } else { ensure_metal_buffer(a); }
             b.update_from_trace();
-            if (b.tape && !b.tape->evaluated) {
+            if (recurse(b, t)) {
                 b.tape->eval_metal(b, t);
             } else { ensure_metal_buffer(b); }
         }
@@ -7292,8 +7304,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) a.tape->clear_trace_checks();
-        if (b.tape) b.tape->clear_trace_checks();
+        if (a.tape && a.tape->evaluated) a.tape->clear_trace_checks();
+        if (b.tape && b.tape->evaluated) b.tape->clear_trace_checks();
     }
     matrix vmap(std::function<matrix(const matrix&)>, std::vector<int>) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {a, b}; }
@@ -7317,9 +7329,9 @@ public:
 
     void eval_cpu(matrix& out, EvalType t) override {
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
+        if (recurse(a, t)) { a.tape->eval_cpu(a, t); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
+        if (recurse(b, t)) { b.tape->eval_cpu(b, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7345,11 +7357,11 @@ public:
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
             a.update_from_trace();
-            if (a.tape && !a.tape->evaluated) {
+            if (recurse(a, t)) {
                 a.tape->eval_metal(a, t);
             } else { ensure_metal_buffer(a); }
             b.update_from_trace();
-            if (b.tape && !b.tape->evaluated) {
+            if (recurse(b, t)) {
                 b.tape->eval_metal(b, t);
             } else { ensure_metal_buffer(b); }
         }
@@ -7404,8 +7416,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (a.tape) a.tape->clear_trace_checks();
-        if (b.tape) b.tape->clear_trace_checks();
+        if (a.tape && a.tape->evaluated) a.tape->clear_trace_checks();
+        if (b.tape && b.tape->evaluated) b.tape->clear_trace_checks();
     }
     matrix vmap(std::function<matrix(const matrix&)>, std::vector<int>) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {a, b}; }
@@ -7430,11 +7442,11 @@ public:
 
     void eval_cpu(matrix& out, EvalType t) override {
         cond.update_from_trace();
-        if (cond.tape && !cond.tape->evaluated) { cond.tape->eval_cpu(cond, t); }
+        if (recurse(cond, t)) { cond.tape->eval_cpu(cond, t); }
         a.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
+        if (recurse(a, t)) { a.tape->eval_cpu(a, t); }
         b.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
+        if (recurse(b, t)) { b.tape->eval_cpu(b, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7460,15 +7472,15 @@ public:
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
             cond.update_from_trace();
-            if (cond.tape && !cond.tape->evaluated) {
+            if (recurse(cond, t)) {
                 cond.tape->eval_metal(cond, t);
             } else { ensure_metal_buffer(cond); }
             a.update_from_trace();
-            if (a.tape && !a.tape->evaluated) {
+            if (recurse(a, t)) {
                 a.tape->eval_metal(a, t);
             } else { ensure_metal_buffer(a); }
             b.update_from_trace();
-            if (b.tape && !b.tape->evaluated) {
+            if (recurse(b, t)) {
                 b.tape->eval_metal(b, t);
             } else { ensure_metal_buffer(b); }
         }
@@ -7533,9 +7545,9 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (cond.tape) cond.tape->clear_trace_checks();
-        if (a.tape) a.tape->clear_trace_checks();
-        if (b.tape) b.tape->clear_trace_checks();
+        if (cond.tape && cond.tape->evaluated) cond.tape->clear_trace_checks();
+        if (a.tape && a.tape->evaluated) a.tape->clear_trace_checks();
+        if (b.tape && b.tape->evaluated) b.tape->clear_trace_checks();
     }
     matrix vmap(std::function<matrix(const matrix&)>, std::vector<int>) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {cond, a, b}; }
@@ -7560,9 +7572,9 @@ public:
 
     void eval_cpu(matrix& out, EvalType t) override {
         start.update_from_trace();
-        if (start.tape && !start.tape->evaluated) { start.tape->eval_cpu(start, t); }
+        if (recurse(start, t)) { start.tape->eval_cpu(start, t); }
         step.update_from_trace();
-        if (step.tape && !step.tape->evaluated) { step.tape->eval_cpu(step, t); }
+        if (recurse(step, t)) { step.tape->eval_cpu(step, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7588,11 +7600,11 @@ public:
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
             start.update_from_trace();
-            if (start.tape && !start.tape->evaluated) {
+            if (recurse(start, t)) {
                 start.tape->eval_metal(start, t);
             } else { ensure_metal_buffer(start); }
             step.update_from_trace();
-            if (step.tape && !step.tape->evaluated) {
+            if (recurse(step, t)) {
                 step.tape->eval_metal(step, t);
             } else { ensure_metal_buffer(step); }
         }
@@ -7647,8 +7659,8 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (start.tape) start.tape->clear_trace_checks();
-        if (step.tape) step.tape->clear_trace_checks();
+        if (start.tape && start.tape->evaluated) start.tape->clear_trace_checks();
+        if (step.tape && step.tape->evaluated) step.tape->clear_trace_checks();
     }
     matrix vmap(std::function<matrix(const matrix&)>, std::vector<int>) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {start, step}; }
@@ -7671,7 +7683,7 @@ public:
 
     void eval_cpu(matrix& out, EvalType t) override {
         value.update_from_trace();
-        if (value.tape && !value.tape->evaluated) { value.tape->eval_cpu(value, t); }
+        if (recurse(value, t)) { value.tape->eval_cpu(value, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7697,7 +7709,7 @@ public:
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
             value.update_from_trace();
-            if (value.tape && !value.tape->evaluated) {
+            if (recurse(value, t)) {
                 value.tape->eval_metal(value, t);
             } else { ensure_metal_buffer(value); }
         }
@@ -7747,7 +7759,7 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (value.tape) value.tape->clear_trace_checks();
+        if (value.tape && value.tape->evaluated) value.tape->clear_trace_checks();
     }
     matrix vmap(std::function<matrix(const matrix&)>, std::vector<int>) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override { return {value}; }
@@ -7769,7 +7781,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -7793,7 +7805,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -7853,7 +7865,7 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (input.tape) {input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override {
@@ -7877,7 +7889,7 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -7901,7 +7913,7 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         input.update_from_trace();
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -7961,7 +7973,7 @@ public:
     }
     void clear_trace_checks() override {
         evaluated = false;
-        if (input.tape) {input.tape->clear_trace_checks(); }
+        if (input.tape && input.tape->evaluated) {input.tape->clear_trace_checks(); }
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override {
