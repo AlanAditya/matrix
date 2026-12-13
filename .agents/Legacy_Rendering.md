@@ -103,8 +103,9 @@ Both legacy systems and the modern `Viewer` are handed the *same* `id<MTLRenderP
 | 4 | `DAGLineRenderPipelineState` (`vertex_line3d`) | `Viewer`, `pipeline_state == 4` (SOA Thick Line) |
 | 5 | `DAGPointCloudRenderPipelineState` (`vertex_dag_pointcloud`) | `Viewer`, `pipeline_state == 5` (SOA Point Cloud) |
 | 6 | `DAGEdgeRenderPipelineState` (`vertex_edge3d`) | `Viewer`, `pipeline_state == 6` (SOA Edge Topology) |
+| 8 | `vertex_line3d_round` (same descriptor as 4) | `Viewer`, `pipeline_state == 8` (thick line with round joins) |
 
-`Shape<T>`'s `Renderer` draw path uses yet other dedicated pipeline states (`BasicRenderPipelineState`, `instanceRenderPipelineState`, `PointCloudRenderPipelineState`, `LightingRenderPipelineState` — not part of the `predefinedStates[7]` array at all), reflecting that it predates even the `GeometryNode` convention of sharing one indexed array.
+`Shape<T>`'s `Renderer` draw path uses yet other dedicated pipeline states (`BasicRenderPipelineState`, `instanceRenderPipelineState`, `PointCloudRenderPipelineState`, `LightingRenderPipelineState` — not part of the `predefinedStates[9]` array at all), reflecting that it predates even the `GeometryNode` convention of sharing one indexed array.
 
 ## 4. Do not copy — checklist for anyone touching this code
 
