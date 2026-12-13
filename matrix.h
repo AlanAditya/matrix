@@ -972,11 +972,11 @@ public:
     static std::function<matrix(matrix&)> jit_gpu(std::function<matrix(matrix&)> func, matrix& sample);
     static std::function<matrix(matrix)> grad_gpu(std::function<matrix(matrix)> func, matrix sample);
     static matrix build_grad_graph(matrix& output_node, matrix& sample_input_node);
-    static std::function<matrix(const matrix&)> jit_graph_gpu(std::function<matrix(matrix)> func, matrix sample);
-    static std::function<matrix(matrix)> grad_graph_gpu(std::function<matrix(matrix)> func, matrix sample);
+    static std::function<matrix(const matrix&)> jit_graph_gpu(std::function<matrix(matrix)> func, const matrix& sample, bool stage_io = false);
+    static std::function<matrix(matrix)> grad_graph_gpu(std::function<matrix(matrix)> func, const matrix& sample, bool stage_io = false);
     
-    static std::function<std::vector<matrix>(const std::vector<matrix>&)> multi_jit_graph_gpu(std::function<std::vector<matrix>(std::vector<matrix>)> func, const std::vector<matrix>& sample_inputs);
-    static std::function<std::vector<matrix>(std::vector<matrix>)> grad_graph_gpu(std::function<std::vector<matrix>(std::vector<matrix>)> func, const std::vector<matrix>& sample_inputs);
+    static std::function<std::vector<matrix>(const std::vector<matrix>&)> multi_jit_graph_gpu(std::function<std::vector<matrix>(std::vector<matrix>)> func, const std::vector<matrix>& sample_inputs, bool stage_io = false);
+    static std::function<std::vector<matrix>(std::vector<matrix>)> grad_graph_gpu(std::function<std::vector<matrix>(std::vector<matrix>)> func, const std::vector<matrix>& sample_inputs, bool stage_io = false);
     // Like mx.value_and_grad: returns a function that, given the parameters, gives the loss and
     // its gradient w.r.t. each parameter (a graph rebuilt on each call, nothing compiled).
     //     auto [loss, grads] = matrix::value_and_grad(loss_fn)(params);

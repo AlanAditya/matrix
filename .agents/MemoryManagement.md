@@ -280,15 +280,26 @@ A view's cache holds the parent's `BufferCount` like any other holder, and `~Pri
 Most primitive constructors wrap their inputs with it. A **tapeless** input with data gets `begin_refcount()` (if not refcounted) and a **Metal wrapper**. Leaves therefore get a wrapper at graph-build time on any backend; this is a known exception to law 5 (§11).
 
 ### 8.2 Compiled subgraphs: `jit_graph_gpu` / `grad_graph_gpu` → `CompiledNodePrimitive`
-The traced graph's inputs are placeholder leaves with a `SwapLeafPrimitive`. Each call:
-1. `outer_input.shareBuffer(sample_parameter)` plugs the real input into the placeholder.
-2. It walks `get_borrowed_input()` from the inner output down to the **owning** node and does `out.shareBuffer(*owning_node)`, so the inner graph writes straight into this node's output (a placeholder there is a "head–tail collision").
+The four entry points take `stage_io` (default `false`) and share helpers in `Matrix.mm`. With `stage_io = false` the JIT never copies: inputs must match the sample, and an output that can't own a node of its own throws when the JIT is built. With `stage_io = true` the graph is built on a contiguous placeholder, and those inputs and outputs are copied contiguous instead.
+- **Placeholder** (`make_jit_placeholder`): a **copy** of the sample, with its strides (contiguous with `stage_io`), that owns its allocation, under a `SwapLeafPrimitive`. The sample states the shape, dtype and strides the kernels are compiled for. Never the sample itself: overwriting a tape sample's `tape` leaked its primitive and buffer (one per JIT built). A slice sample is fine.
+- **Tail** (`check_and_stage_output`): the output must span the whole buffer of its owning node, that node must be computed by the graph, and (multi-output: it gets the earlier outputs to compare) no earlier output may own it. Zero-offset views (transpose, reshape, broadcast) are climbed past, zero-copy. The rest throw, or with `stage_io` end in a contiguous copy: the output is an input or a leaf (a head–tail collision, e.g. `x.T`) or a nested multi-output JIT's output; a slice or complex part of the node (its smaller per-call buffer overflowed); a node another output already took (`{s, s}`). Build the copy as a **new** matrix: `output = output.astype(...)` on a slice copies *into* the view (`NON_OWNERSHIP_FLAG`).
+- **Input** (`check_and_stage_input`): another shape or dtype always throws (the kernels read a smaller input out of bounds). Other strides (size-1 dims ignored) throw too, or with `stage_io` are copied contiguous. Anything else is shared, refcounting the caller's matrix: a slice with an offset included, as long as its strides match the sample's. The graph keeps the last input until the next call, and whichever holder of it is last frees its allocation's start (§2).
+
+Each call:
+1. `outer_input.shareBuffer(sample_parameter)` plugs the real input into the placeholder. (A slice in the graph then rebinds off the previous input; if it was that input's last holder, it frees the allocation's start, §2.)
+2. It walks `get_borrowed_input()` from the inner output down to the **owning** node and does `out.shareBuffer(*owning_node)`, so the inner graph writes straight into this node's output. `check_and_stage_output` guarantees that's legal; both devices throw if not. Nothing else needs moving: whatever reads the owning node lies on the way to the one output, so it's one of the output's own views, whose slot is the handle `shareBuffer` just moved.
 3. `output_graph.execute_*()`, then `clear_trace_checks()`.
 
-Checked standalone: correct values, and live buffers stay flat across calls.
+The graph keeps the last call's input and output buffers until the next call. Checked standalone (`tools/matrix_ops/jit_tests.mm`, ASan and Metal validation): correct values and a flat heap across calls for every case above, strict and staged.
 
 ### 8.3 `multi_jit_graph_gpu` → `MultiInputCompilePrimitive` (siblings)
-There's one `MultiInputCompilePrimitive` **per output**, and each one is the tape of its own output. Every one of them holds copies of all `outer_outputs` with tapes pointing to their siblings, plus `siblings` (the full list, **including itself**). Those in-primitive tape pointers are **raw and not counted**, so `~MultiInputCompilePrimitive` sets them to null (in its own copies and in the siblings') before the member matrices are destroyed, and removes itself from the siblings' lists. Running any sibling marks all of them `evaluated`.
+There's one `MultiInputCompilePrimitive` **per output**, and each one is the tape of its own output. Every one of them holds copies of all `outer_outputs` with tapes pointing to their siblings, plus `siblings` (the full list, **including itself**). Those in-primitive tape pointers are **raw and not counted**, so `~MultiInputCompilePrimitive` sets them to null (in its own copies and in the siblings') before the member matrices are destroyed, and removes itself from the siblings' lists (entries become null; both devices check). Running any sibling marks all of them `evaluated`.
+- Same helpers as §8.2, per input and output; `check_and_stage_output` gives each output an owning node of its own.
+- With several outputs, one output's node can be read by another's graph, like `v` in `{p + v * dt, v}`, read by `p`'s. Each call moves the owning nodes to the new output buffers, but that reading slot still holds the previous call's buffer. Every primitive syncs an input with `update_from_trace()` **before** recursing into it (§5), so the node, run through that slot, writes this call's buffer. Synced after (the old order), it wrote the previous call's output and left this one unwritten (`multi_feedback` fails 59 times).
+- Outputs are rebound with `shareBuffer`, so the owning node's tape cache moves too. Rebinding the handle by hand left the cache on the old buffer, and a view on it went back there on `update_from_trace`.
+- Every output executes before any is cleared: clearing in between re-ran the nodes the outputs share, computing them twice per call.
+- A dropped sibling's output (tape cleared) still gets memory: the inner graph writes every output.
+- `multi_jit_graph_gpu`'s call shapes the outputs after copying them: a copy of an empty tapeless matrix is a deep copy, which repacks the strides (a transposed output came back untransposed).
 
 ### 8.4 Legacy: `jit_gpu` / `grad_gpu`
 These are **phased out and scheduled for removal**, and live in `legacy.mm` (declared in `matrix.h` under a LEGACY comment). Don't model anything on them, and don't fix them. Both are broken (reproduced standalone):
@@ -302,7 +313,7 @@ These are **phased out and scheduled for removal**, and live in `legacy.mm` (dec
 3. `value_and_grad` then copies the parameter again (`matrix input = params;`) to look its gradient up, and gets another new buffer. The lookup misses, so it returns `sample_input_node.zeros()`.
 4. `ensure_graph_ready()` (§8.1) doesn't save it: it refcounts the **primitive's own copy**, after the deep copy already happened.
 
-`begin_refcount()` on the caller's matrix turns every later copy into a shallow share of the same buffer, so the graph, the lookup copy and the caller all have the same id. It's the same thing `grad_graph_gpu` does with `sample.begin_refcount()`.
+`begin_refcount()` on the caller's matrix turns every later copy into a shallow share of the same buffer, so the graph, the lookup copy and the caller all have the same id. It's the same thing `make_jit_placeholder` does with `placeholder.begin_refcount()`.
 
 - It skips matrices with a tape (found by tape, not buffer) and `NON_OWNERSHIP_FLAG` views (their copies already share the memory).
 - It mutates the caller's `const&` matrix through a `const_cast` (it becomes refcounted). That's intentional: the caller can then pass the same matrices straight to `build_grad_graph`.
@@ -352,7 +363,6 @@ Bugs 5 and 6 were verified standalone with a live-descriptor counter: before the
 - `CopyToTexture()` builds one for a matrix that has none (§6.2). This is I/O, not graph execution.
 
 **Open issues found by reading the code (not fixed yet):**
-- `MultiInputCompilePrimitive::eval_metal` does `sib->evaluated = true` without a null check. `eval_cpu` checks, and the destructor sets entries in the siblings' lists to null, so running a surviving sibling after one is destroyed dereferences null.
 - `ConvolvePrimitive::eval_cpu` has no CPU implementation (it's commented out), so a CPU conv returns uninitialized memory.
 - `PaddingPrimitive` never evaluates its `value` input and leaves it out of `clear_trace_checks`/`invalidate_pass`.
 - Sum/Max/Min reductions, ArgMax/ArgMin, Take, Padding and ExecutionBoundary skip `ensure_graph_ready()`, so a tapeless input isn't refcounted.

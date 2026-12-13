@@ -3899,7 +3899,7 @@ public:
         if (owning_node->tape && typeid(*owning_node->tape) != typeid(SwapLeafPrimitive) && owning_node->buffer != sample_parameter.buffer) {
             out.shareBuffer(*owning_node);
         } else {
-            std::cerr << "CompiledNodePrimitive: Head Tail Collision cant chop" << std::endl;
+            throw std::runtime_error("CompiledNodePrimitive: Head Tail Collision - cannot chop");
         }
 
         output_graph.execute_cpu();
@@ -3959,7 +3959,6 @@ public:
         if (owning_node->tape && typeid(*owning_node->tape) != typeid(SwapLeafPrimitive) && owning_node->buffer != sample_parameter.buffer) {
             out.shareBuffer(*owning_node);
         } else {
-            std::cerr << "CompiledNodePrimitive: Head Tail Collision cant chop" << std::endl;
             throw std::runtime_error("CompiledNodePrimitive: Head Tail Collision - cannot chop");
         }
 
@@ -4080,13 +4079,17 @@ public:
                     out_i.metalBuffer = out_i.tape->out_metal_buffer;
                     out_i.refCount = out_i.tape->out_refcount;
                     out_i.refCount->fetch_add(1);
-                } else if (out_i.tape) {
+                } else {
+                    // A dropped sibling's output (its tape cleared by ~MultiInputCompilePrimitive) still
+                    // needs memory: the inner graph writes every output.
                     out_i.buffer = new uint8_t[out_i.effectiveBufferSize() * dtype_size(out_i.type)];
                     begin_output_refcount(out_i);
-                    out_i.tape->out_buffer = (uint8_t*)out_i.buffer;
-                    out_i.tape->out_metal_buffer = out_i.metalBuffer;
-                    out_i.tape->out_refcount = out_i.refCount;
-                    out_i.tape->out_refcount->fetch_add(1, std::memory_order_relaxed);
+                    if (out_i.tape) {
+                        out_i.tape->out_buffer = (uint8_t*)out_i.buffer;
+                        out_i.tape->out_metal_buffer = out_i.metalBuffer;
+                        out_i.tape->out_refcount = out_i.refCount;
+                        out_i.tape->out_refcount->fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
             }
         }
@@ -4094,7 +4097,6 @@ public:
         if (eval_type == EvalType::COMPILE_TRACE) {return;}
 
         if (evaluated) {return;} else {
-            evaluated = true;
             for (auto sib : siblings) {
                 if (sib) sib->evaluated = true;
             }
@@ -4113,19 +4115,16 @@ public:
                 else break;
             }
 
-            if (owning->tape && typeid(*owning->tape) != typeid(SwapLeafPrimitive)) {
-                owning->releaseBuffer();
-                owning->buffer = outer_outputs[i].buffer;
-                owning->metalBuffer = outer_outputs[i].metalBuffer;
-                owning->refCount = outer_outputs[i].refCount;
-                if (owning->refCount) owning->refCount->fetch_add(1);
-            }
+            // Through shareBuffer, so the owning node's tape cache moves too: a view on it takes
+            // the cache on update_from_trace, and a stale cache sent it back to the previous buffer.
+            // check_and_stage_output (Matrix.mm) made sure each output owns a node of its own.
+            outer_outputs[i].shareBuffer(*owning);
         }
 
-        for (auto& inner_out : inner_outputs) {
-            inner_out.execute_cpu();
-            inner_out.clear_trace_checks();
-        }
+        // Run every output before clearing any: clearing in between re-ran the nodes the outputs share,
+        // computing them twice per call.
+        for (auto& inner_out : inner_outputs) inner_out.execute_cpu();
+        for (auto& inner_out : inner_outputs) inner_out.clear_trace_checks();
 
     }
 
@@ -4144,14 +4143,17 @@ public:
                     out_i.metalBuffer = out_i.tape->out_metal_buffer;
                     out_i.refCount = out_i.tape->out_refcount;
                     out_i.refCount->fetch_add(1);
-                } else if (out_i.tape) {
+                } else {
+                    // A dropped sibling's output still needs memory, as in eval_cpu. 
                     out_i.buffer = new uint8_t[out_i.effectiveBufferSize() * dtype_size(out_i.type)];
                     begin_output_refcount(out_i);
                     out_i.buildMetalBuffer();
-                    out_i.tape->out_buffer = (uint8_t*)out_i.buffer;
-                    out_i.tape->out_metal_buffer = out_i.metalBuffer;
-                    out_i.tape->out_refcount = out_i.refCount;
-                    out_i.tape->out_refcount->fetch_add(1, std::memory_order_relaxed);
+                    if (out_i.tape) {
+                        out_i.tape->out_buffer = (uint8_t*)out_i.buffer;
+                        out_i.tape->out_metal_buffer = out_i.metalBuffer;
+                        out_i.tape->out_refcount = out_i.refCount;
+                        out_i.tape->out_refcount->fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
             }
             // Owning node, per output: same reason as every owning node - a graph last run on the
@@ -4170,7 +4172,7 @@ public:
         
         if (evaluated) {return;} else {
             for (auto sib : siblings) {
-                sib->evaluated = true;
+                if (sib) sib->evaluated = true;
             }
         }
         for (size_t i = 0; i < outer_inputs.size(); i++) {
@@ -4186,19 +4188,16 @@ public:
                 else break;
             }
 
-            if (owning->tape && typeid(*owning->tape) != typeid(SwapLeafPrimitive)) {
-                owning->releaseBuffer();
-                owning->buffer = outer_outputs[i].buffer;
-                owning->metalBuffer = outer_outputs[i].metalBuffer;
-                owning->refCount = outer_outputs[i].refCount;
-                if (owning->refCount) owning->refCount->fetch_add(1);
-            }
+            // Through shareBuffer, so the owning node's tape cache moves too: a view on it takes
+            // the cache on update_from_trace, and a stale cache sent it back to the previous buffer.
+            // check_and_stage_output (Matrix.mm) made sure each output owns a node of its own.
+            outer_outputs[i].shareBuffer(*owning);
         }
 
-        for (auto& inner_out : inner_outputs) {
-            inner_out.execute_metal();
-            inner_out.clear_trace_checks();
-        }
+        // Run every output before clearing any: clearing in between re-ran the nodes the outputs share,
+        // computing them twice per call.
+        for (auto& inner_out : inner_outputs) inner_out.execute_metal();
+        for (auto& inner_out : inner_outputs) inner_out.clear_trace_checks();
 
     }
 

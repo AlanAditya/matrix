@@ -1096,105 +1096,164 @@ matrix matrix::transpose(array_descriptor transpose_desc) const {
 
 
 
-std::function<std::vector<matrix>(const std::vector<matrix>&)> matrix::multi_jit_graph_gpu(std::function<std::vector<matrix>(std::vector<matrix>)> func, const std::vector<matrix>& sample_inputs) {
-    std::vector<matrix> inner_samples = sample_inputs;
+// ---- Compiled graphs (jit_graph_gpu, multi_jit_graph_gpu) ----
+// See .agents/MemoryManagement.md §8.2. stage_io = false: inputs must match the sample's layout and
+// every output must own a node of its own, else the build or the call throws. stage_io = true: the
+// graph is built on contiguous inputs, and inputs and outputs that don't fit are copied.
 
-    for (auto& sample : inner_samples) {
-        if (sample.tape) {
-            sample.eval_metal();
-        }
-        sample.begin_refcount();
-        sample.tape = new SwapLeafPrimitive(sample);
+// build_grad_graph finds a tapeless parameter by its buffer, and copying a matrix that isn't
+// refcounted deep-copies it: fn's copies (by-value arguments, braced lists) would get new
+// buffers and the parameter's gradient would silently be zeros. Refcounted, every copy shares
+// the buffer. Same as make_jit_placeholder does for its sample. The transforms take their parameters
+// by const reference and refcount the caller's own matrices, so the caller can pass them on to
+// build_grad_graph too. (A view's copies already share its memory.)
+// See .agents/MemoryManagement.md §8.5.
+static void refcount_tapeless(const matrix& param) {
+    matrix& p = const_cast<matrix&>(param);
+    if (!p.tape && p.buffer && !(p.flags & NON_OWNERSHIP_FLAG)) p.begin_refcount();
+}
+
+// The graph's input slot, under a SwapLeafPrimitive: the sample's layout (contiguous with stage_io),
+// on a handle of its own. Never the sample's own handle: overwriting a tape sample's tape leaked its
+// primitive and buffer.
+static matrix make_jit_placeholder(const matrix& sample, bool stage_io) {
+    matrix placeholder = sample.astype(sample.type, stage_io);
+    placeholder.detach();
+    placeholder.begin_refcount();   // the SwapLeaf's cache needs a counted buffer, whatever astype returned
+    placeholder.tape = new SwapLeafPrimitive(placeholder);
+    return placeholder;
+}
+
+// The node that owns m's memory: m, or the end of its chain of views.
+static const matrix& jit_owning_node(const matrix& m) {
+    const matrix* node = &m;
+    while (node->tape) {
+        matrix* borrowed = node->tape->get_borrowed_input();
+        if (!borrowed) break;
+        node = borrowed;
     }
-    
-    std::vector<matrix> inner_outputs = func(inner_samples);
-    
-    for (auto& o : inner_outputs) {
-        o.compile_metal();
-    }
-    for (auto& sample : inner_samples) {
-        sample.releaseBuffer();
-    }
-    
-    return [inner_samples, inner_outputs](const std::vector<matrix>& inputs) mutable -> std::vector<matrix> {
-        std::vector<matrix> mutable_inputs = const_cast<std::vector<matrix>&>(inputs);
-        
+    return *node;
+}
+
+// Each call hands its output's buffer to the node that owns the compiled output's memory, so the
+// graph writes straight into it. That needs the node to be computed by the graph, the output to span
+// its whole buffer, and (with several outputs) no earlier output to own it. Otherwise the build
+// throws, or with stage_io the graph ends with a contiguous copy. (A new matrix, not `output = ...`:
+// assigning to a view such as a slice copies into it.)
+static matrix check_and_stage_output(matrix output, bool stage_io, const std::vector<matrix>& earlier = {}) {
+    const matrix& owner = jit_owning_node(output);
+    const char* why = nullptr;
+    if (!owner.tape || owner.tape->num_inputs() == 0 || typeid(*owner.tape) == typeid(MultiInputCompilePrimitive))
+        why = "is an input, a leaf or a nested multi-output jit's output, not a node the graph computes";
+    else if (owner.effectiveBufferSize() * dtype_size(owner.type) != output.effectiveBufferSize() * dtype_size(output.type))
+        why = "is a slice or complex part of a node, smaller than the node's buffer";
+    else if (std::any_of(earlier.begin(), earlier.end(), [&](const matrix& e) { return jit_owning_node(e).tape == owner.tape; }))
+        why = "shares its node with an earlier output";
+    if (!why) return output;
+    if (!stage_io) throw std::invalid_argument(std::string("matrix: jit => an output ") + why + "; return a copy of it, or build with stage_io = true");
+    matrix copy = output.astype(output.type, true);
+    return copy;
+}
+
+// A call's input, checked against the placeholder the kernels were compiled for. Another shape or
+// dtype always throws (a smaller input was read out of bounds). Other strides throw too, or with
+// stage_io are copied contiguous.
+static matrix check_and_stage_input(const matrix& input, const matrix& placeholder, bool stage_io) {
+    if (input.type != placeholder.type || input.dims != placeholder.dims
+        || !std::equal(input.shape(), input.shape() + input.dims, placeholder.shape()))
+        throw std::invalid_argument("matrix: jit => the input's shape or dtype differs from the sample the graph was compiled for");
+    const char* why = nullptr;
+    for (uint32_t d = 0; d < input.dims; d++)
+        if (input.shape()[d] > 1 && input.strides()[d] != placeholder.strides()[d]) why = "the input's strides differ from the sample's";
+    if (why && !stage_io) throw std::invalid_argument(std::string("matrix: jit => ") + why + "; pass a copy, or build with stage_io = true");
+    if (why) return input.astype(input.type, true);
+    return input;
+}
+
+static std::vector<matrix> check_and_stage_inputs(const std::vector<matrix>& inputs, const std::vector<matrix>& placeholders, bool stage_io) {
+    if (inputs.size() != placeholders.size())
+        throw std::invalid_argument("matrix: jit => expected " + std::to_string(placeholders.size()) + " inputs, got " + std::to_string(inputs.size()));
+    std::vector<matrix> fitted;
+    fitted.reserve(inputs.size());
+    for (size_t i = 0; i < inputs.size(); i++) fitted.push_back(check_and_stage_input(inputs[i], placeholders[i], stage_io));
+    return fitted;
+}
+
+std::function<std::vector<matrix>(const std::vector<matrix>&)> matrix::multi_jit_graph_gpu(std::function<std::vector<matrix>(std::vector<matrix>)> func, const std::vector<matrix>& sample_inputs, bool stage_io) {
+    std::vector<matrix> placeholders;
+    for (const auto& sample : sample_inputs) placeholders.push_back(make_jit_placeholder(sample, stage_io));
+
+    std::vector<matrix> traced = func(placeholders);
+    std::vector<matrix> inner_outputs;
+    for (auto& o : traced) inner_outputs.push_back(check_and_stage_output(o, stage_io, inner_outputs));
+    for (auto& i : inner_outputs) i.compile_metal();
+    for (auto& p : placeholders) p.releaseBuffer();
+
+    return [placeholders, inner_outputs, stage_io](const std::vector<matrix>& inputs) mutable -> std::vector<matrix> {
+        for (auto& i : inputs) ensure_graph_ready(i);
+        std::vector<matrix> fitted = check_and_stage_inputs(inputs, placeholders, stage_io);
+
+        // One MultiInputCompilePrimitive per output, each its output's tape; see MemoryManagement.md §8.3.
+        // The outputs are shaped in place, after any copy: copying an empty tapeless matrix is a deep copy,
+        // which repacks its strides, so a transposed or broadcast output came back with contiguous ones.
         std::vector<matrix> outer_outputs;
+        outer_outputs.reserve(inner_outputs.size());
         for (auto& o : inner_outputs) {
-            matrix out(o.dims, o.type);
+            matrix& out = outer_outputs.emplace_back(o.dims, o.type);
             out.set_array_desc(o.array_desc);
             out.total_size = o.total_size;
             out.flags = o.flags;
-            outer_outputs.push_back(out);
         }
-        
+
         std::vector<MultiInputCompilePrimitive*> prims;
         for (size_t i = 0; i < outer_outputs.size(); i++) {
-            prims.push_back(new MultiInputCompilePrimitive(mutable_inputs, inner_samples, inner_outputs, outer_outputs, i));
+            prims.push_back(new MultiInputCompilePrimitive(fitted, placeholders, inner_outputs, outer_outputs, (int)i));
         }
-        
+
         // Patch the tape pointers on the local outer_outputs and the copies stored inside the primitives
         for (size_t i = 0; i < outer_outputs.size(); i++) {
             outer_outputs[i].tape = prims[i];
             for (auto p : prims) {
-                p->outer_outputs[i].tape = prims[i];
-                p->siblings = prims;
+                matrix& out = p->outer_outputs[i];
+                out.set_array_desc(inner_outputs[i].array_desc);
+                out.total_size = inner_outputs[i].total_size;
+                out.flags = inner_outputs[i].flags;
+                out.tape = prims[i];
             }
         }
-        
+        for (auto p : prims) p->siblings = prims;
         return outer_outputs;
     };
 }
 
 
-
-
-std::function<matrix(const matrix&)> matrix::jit_graph_gpu(std::function<matrix(matrix)> func, matrix sample) {
-    if (sample.tape) {
-        sample.eval_metal();
-    }
-    sample.begin_refcount();
-    sample.tape = new SwapLeafPrimitive(sample);
-    matrix output = func(sample);
-    
+std::function<matrix(const matrix&)> matrix::jit_graph_gpu(std::function<matrix(matrix)> func, const matrix& sample, bool stage_io) {
+    matrix placeholder = make_jit_placeholder(sample, stage_io);
+    matrix output = check_and_stage_output(func(placeholder), stage_io);
     output.compile_metal();
-    sample.releaseBuffer();
+    placeholder.releaseBuffer();
     
-    return [sample, output](const matrix& input) mutable -> matrix {
+    return [placeholder, output, stage_io](const matrix& input) mutable -> matrix {
+        ensure_graph_ready(input);
+        matrix fitted = check_and_stage_input(input, placeholder, stage_io);
         matrix returnable_output(output.dims, output.type);
         returnable_output.set_array_desc(output.array_desc);
         returnable_output.total_size = output.total_size;
         returnable_output.flags = output.flags;
-        matrix& mut_input = const_cast<matrix&>(input);
-        returnable_output.tape = new CompiledNodePrimitive(mut_input, sample, output);
+        returnable_output.tape = new CompiledNodePrimitive(fitted, placeholder, output);
         return returnable_output;
     };
 }
 
 
+// The gradient of func's output, compiled: the jit of build_grad_graph, which seeds a non-scalar
+// output with ones (the gradient of its sum).
+std::function<matrix(matrix)> matrix::grad_graph_gpu(std::function<matrix(matrix)> func, const matrix& sample, bool stage_io) {
+    return jit_graph_gpu([func](matrix x) { matrix out = func(x); return build_grad_graph(out, x); }, sample, stage_io);
+}
 
-std::function<matrix(matrix)> matrix::grad_graph_gpu(std::function<matrix(matrix)> func, matrix sample) {
-    if (sample.tape) {
-        sample.eval_metal();
-    }
-    sample.begin_refcount();
-    sample.tape = new SwapLeafPrimitive(sample);
-    matrix output = func(sample);
-    
-    matrix grad_output = matrix::build_grad_graph(output, sample);
-    grad_output.compile_metal();
-
-    return [sample, grad_output](matrix input) mutable -> matrix {
-        if (!input.tape) {
-            input.begin_refcount();
-        }
-        matrix returnable_output(grad_output.dims, grad_output.type);
-        returnable_output.set_array_desc(grad_output.array_desc);
-        returnable_output.total_size = grad_output.total_size;
-        returnable_output.flags = grad_output.flags;
-        returnable_output.tape = new CompiledNodePrimitive(input, sample, grad_output);
-        return returnable_output;
-    };
+std::function<std::vector<matrix>(std::vector<matrix>)> matrix::grad_graph_gpu(std::function<std::vector<matrix>(std::vector<matrix>)> func, const std::vector<matrix>& sample_inputs, bool stage_io) {
+    return multi_jit_graph_gpu([func](std::vector<matrix> xs) { std::vector<matrix> outs = func(xs); return build_grad_graph(outs, xs); }, sample_inputs, stage_io);
 }
 
 matrix matrix::build_grad_graph(matrix& output_node, matrix& sample_input_node) {
@@ -1238,7 +1297,8 @@ matrix matrix::build_grad_graph(matrix& output_node, matrix& sample_input_node) 
     
     for (auto it = topo.rbegin(); it != topo.rend(); ++it) {
         matrix& m = **it;
-        if (!m.tape || !depends[get_id(m)]) { continue; } // a leaf, or node is not dependent
+        // A leaf (no tape, or a Leaf/SwapLeaf/generator: no inputs), or a node that isn't dependent.
+        if (!m.tape || m.tape->num_inputs() == 0 || !depends[get_id(m)]) { continue; }
         matrix current_grad = grads.at(get_id(m));
         
         auto input_grads = m.tape->vjp(current_grad);
@@ -1278,18 +1338,6 @@ static void require_scalar_output(const matrix& value) {
     for (int i = 0; i < value.dims; i++) shape += (i ? ", " : "") + std::to_string(value.shape()[i]);
     shape += ")";
     throw std::invalid_argument("[value_and_grad] The return value of the function whose gradient we want to compute should be a scalar array; but " + shape + " was returned.");
-}
-
-// build_grad_graph finds a tapeless parameter by its buffer, and copying a matrix that isn't
-// refcounted deep-copies it: fn's copies (by-value arguments, braced lists) would get new
-// buffers and the parameter's gradient would silently be zeros. Refcounted, every copy shares
-// the buffer. Same as grad_graph_gpu does for its sample. The transforms take their parameters
-// by const reference and refcount the caller's own matrices, so the caller can pass them on to
-// build_grad_graph too. (A view's copies already share its memory.)
-// See .agents/MemoryManagement.md §8.5.
-static void refcount_tapeless(const matrix& param) {
-    matrix& p = const_cast<matrix&>(param);
-    if (!p.tape && p.buffer && !(p.flags & NON_OWNERSHIP_FLAG)) p.begin_refcount();
 }
 
 std::function<std::pair<matrix, std::vector<matrix>>(const std::vector<matrix>&)> matrix::value_and_grad(std::function<matrix(std::vector<matrix>)> fn) {
@@ -1394,7 +1442,8 @@ std::vector<matrix> matrix::build_grad_graph(std::vector<matrix>& output_nodes, 
     
     for (auto it = topo.rbegin(); it != topo.rend(); ++it) {
         matrix& m = **it;
-        if (!m.tape || !depends[get_id(m)]) { continue; } // a leaf, or node is not dependent
+        // A leaf (no tape, or a Leaf/SwapLeaf/generator: no inputs), or a node that isn't dependent.
+        if (!m.tape || m.tape->num_inputs() == 0 || !depends[get_id(m)]) { continue; }
         auto g = grads.find(get_id(m));
         if (g == grads.end()) { continue; } // dependent, but no output's gradient reaches it
         matrix current_grad = g->second;
@@ -1432,63 +1481,6 @@ std::vector<matrix> matrix::build_grad_graph(std::vector<matrix>& output_nodes, 
     return grad_out;
 }
 
-
-std::function<std::vector<matrix>(const std::vector<matrix>)> matrix::grad_graph_gpu(std::function<std::vector<matrix>(std::vector<matrix>)> func, const std::vector<matrix>& sample_inputs) {
-    
-    std::vector<matrix> inner_samples = sample_inputs;
-
-    for (auto& sample : inner_samples) {
-        if (sample.tape) {
-            sample.eval_metal();
-        }
-        sample.begin_refcount();
-        sample.tape = new SwapLeafPrimitive(sample);
-    }
-    
-    std::vector<matrix> inner_outputs = func(inner_samples);
-    std::vector<matrix> grad_outputs = build_grad_graph(inner_outputs, inner_samples);
-    
-    for (auto& o : grad_outputs) {
-        o.compile_metal();
-    }
-    for (auto& sample : inner_samples) {
-        sample.releaseBuffer();
-    }
-    
-    return [inner_samples, grad_outputs](const std::vector<matrix>& inputs) mutable -> std::vector<matrix> {
-        std::vector<matrix> mutable_inputs = inputs;
-        for (auto& i: mutable_inputs){
-            if (i.buffer) {
-                i.begin_refcount();
-            }
-        }
-        
-        std::vector<matrix> grad_outer_outputs;
-        for (auto& o : grad_outputs) {
-            matrix out(o.dims, o.type);
-            out.set_array_desc(o.array_desc);
-            out.total_size = o.total_size;
-            out.flags = o.flags;
-            grad_outer_outputs.push_back(out);
-        }
-        
-        std::vector<MultiInputCompilePrimitive*> prims;
-        for (size_t i = 0; i < grad_outer_outputs.size(); i++) {
-            prims.push_back(new MultiInputCompilePrimitive(mutable_inputs, inner_samples, grad_outputs, grad_outer_outputs, i));
-        }
-        
-        // Patch the tape pointers on the local outer_outputs and the copies stored inside the primitives
-        for (size_t i = 0; i < grad_outer_outputs.size(); i++) {
-            grad_outer_outputs[i].tape = prims[i];
-            for (auto p : prims) {
-                p->outer_outputs[i].tape = prims[i];
-                p->siblings = prims;
-            }
-        }
-        
-        return grad_outer_outputs;
-    };
-}
 
 //    static matrix matrix::withShape(std::initializer_list<size_m> shape, dtype
 //    type) {

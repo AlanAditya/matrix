@@ -124,14 +124,14 @@ The engine is heavily optimized to avoid deep copies. It decouples Graph Buildin
 ### 3.1 The SwapLeafPrimitive Mechanism (Head Chopping)
 When JIT-compiling a subgraph (like in `grad_graph_gpu`), we substitute the external input leaves with `SwapLeafPrimitive` nodes. 
 During execution (`CompiledNodePrimitive`), the outer graph physically yields its memory buffer to the inner compiled graph (`outer_input.shareBuffer(sample_parameter)`). 
-Because changing a root buffer normally breaks all attached view nodes (like Transpose/Slice) that point to it, the `SwapLeafPrimitive` uses an **Observer Pattern** (an `instances` array). It instantly notifies and updates only the specific dependent nodes with the new memory pointer. This turns an $O(N)$ graph traversal into an effectively $O(1)$ targeted pointer patch!
+`shareBuffer` updates the `SwapLeafPrimitive`'s tape cache; every node holding the placeholder picks the new buffer up with `update_from_trace()` when the graph executes, and views rebind (MemoryManagement.md §7.3, §8.2).
 
 ### 3.2 Buffer Propagation (Tail Chopping & The Aliasing Bug)
 When bridging the output of an inner compiled graph back to the outer graph, we want to allocate a fresh buffer for the result so that we can reuse the compiled graph multiple times without memory aliasing (e.g., `W_grad_fn(x1) + W_grad_fn(x2)`).
 
 Initially, we tried simply swapping the buffer of the *last node* of the compiled graph. However, if that last node was a "borrowing" view primitive (like a `TransposePrimitive`), it would just overwrite our newly allocated buffer with its parent's buffer, leaving our allocated memory uninitialized (the notorious `0xBEBEBEBE` float bug) and causing cross-invocation aliasing.
 
-**The Fix (Buffer Propagation):** We don't blindly swap the output node's buffer. Instead, `CompiledNodePrimitive` traverses *upwards* through any borrowing primitives (using `virtual matrix* get_borrowed_input()`) until it hits the actual allocating primitive (the last *independent* output node). We inject the new buffer into *that* node. The computation safely writes directly into this isolated memory, the borrowing primitives naturally point to it, and memory aliasing is completely avoided with zero physical copies.
+**The Fix (Buffer Propagation):** We don't blindly swap the output node's buffer. Instead, `CompiledNodePrimitive` traverses *upwards* through any borrowing primitives (using `virtual matrix* get_borrowed_input()`) until it hits the actual allocating primitive (the last *independent* output node). We inject the new buffer into *that* node. The computation safely writes directly into this isolated memory, the borrowing primitives naturally point to it, and memory aliasing is completely avoided with zero physical copies. This only works when the output spans that node's whole buffer (a transpose, reshape or broadcast, not a slice) and the node is computed by the graph (not an input or a leaf); otherwise `check_and_stage_output` throws, or with `stage_io = true` ends the graph with a contiguous copy. With several outputs, other nodes' input slots on those nodes pick up the new buffer because every primitive syncs an input before recursing into it (step 1 above, MemoryManagement.md §8.3). See MemoryManagement.md §8.2.
 
 ---
 
