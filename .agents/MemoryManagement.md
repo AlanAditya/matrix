@@ -98,7 +98,9 @@ Every caller uses it to *rebind* the handle while it stays the same node, and th
 If `releaseBuffer()` also released the tape, every one of those would crash or lose the node.
 
 ### 3.2 `releaseTape()`: "I stop being this node"
-`primitive_refCount.fetch_sub`, deletes the primitive on the last one, sets `tape` to null. Doesn't touch the buffer.
+`primitive_refCount.fetch_sub`, deletes the primitive on the last one, sets `tape` to null. Doesn't touch the buffer. It's the internal, unchecked drop: the destructor and assignment call it, so it must never evaluate or throw.
+
+`detach()` is the user-facing one: it evaluates first (a no-op when already evaluated; a buffer alone can be stale after `clear_trace_checks()`), then calls `releaseTape()`. The static `matrix::detach(a, b, ...)` does one `eval` of them all, then `releaseTape()` on each. Any view can be detached, offset slices included: the tapeless handle keeps its parent's `BufferCount`, so its last release frees the allocation's start (§2).
 
 ### 3.3 End of life releases **both**
 - `~matrix()`: releases the descriptor, drops the buffer hold (`fetch_sub`, or frees an owning un-refcounted buffer), then `releaseTape()`. It does **not** call `destroyInstance()`.

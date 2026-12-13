@@ -8713,6 +8713,17 @@ void matrix::eval_metal() {
         GlobalGPUManager.commitCommandBuffer();
     }
 }
+void matrix::encode_metal(matrix& m) {
+    if (!m.tape) return;
+    if (!m.tape->evaluated) m.tape->eval_metal(m, EvalType::EVAL_INSTANTLY);
+    m.update_from_trace();
+}
+void matrix::commit_metal() {
+    if (GlobalGPUManager._thread_gCommandBuffer) {
+        GlobalGPUManager.endCommandEncoding();
+        GlobalGPUManager.commitCommandBuffer();
+    }
+}
 void matrix::compile_cpu() {
     if (tape) tape->eval_cpu(*this, EvalType::COMPILE_TRACE);
 }
@@ -8783,6 +8794,12 @@ void matrix::releaseTape() {
         }
         tape = nullptr;
     }
+}
+
+void matrix::detach() {
+    if (!tape) return;
+    eval();   // a no-op when evaluated; a buffer alone can be stale after clear_trace_checks()
+    releaseTape();
 }
 
 void matrix::destroyInstance() {

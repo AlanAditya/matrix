@@ -1433,15 +1433,18 @@ public:
     static constexpr size_t GPU_EXECUTION_THRESHOLD = 10;
 
     // Several at once, like mx.eval: matrix::eval(params, optimizer.state, loss). Each argument is
-    // a matrix or a std::vector<matrix>. Only evaluates; the graphs stay attached (see detach).
-    template <typename... Args> static void eval(Args&... args) { (eval_each(args), ...); }
-    // Drops each matrix's graph (releaseTape) and keeps its data, so the next step doesn't hold
-    // on to this step's graph. Call after eval. Same argument forms as eval.
-    template <typename... Args> static void detach(Args&... args) { (detach_each(args), ...); }
-    static void eval_each(matrix& m) { m.eval_metal(); }
-    static void eval_each(std::vector<matrix>& ms) { for (auto& m : ms) m.eval_metal(); }
+    // a matrix or a std::vector<matrix>. Encodes every graph on Metal, then commits once. Only
+    // evaluates; the graphs stay attached (see detach).
+    template <typename... Args> static void eval(Args&... args) { (eval_each(args), ...); commit_metal(); }
+    // One eval of them all, then each drops its graph and keeps its data (detach()), so the next
+    // step doesn't hold on to this step's graph. Same argument forms as eval.
+    template <typename... Args> static void detach(Args&... args) { eval(args...); (detach_each(args), ...); }
+    static void eval_each(matrix& m) { encode_metal(m); }
+    static void eval_each(std::vector<matrix>& ms) { for (auto& m : ms) encode_metal(m); }
     static void detach_each(matrix& m) { m.releaseTape(); }
     static void detach_each(std::vector<matrix>& ms) { for (auto& m : ms) m.releaseTape(); }
+    static void encode_metal(matrix& m);   // eval_metal without the commit
+    static void commit_metal();            // commits the thread's open command buffer, if any
 
     void ensure_evaluated() const;
 
@@ -1484,6 +1487,9 @@ public:
     
     void releaseBuffer();
     void releaseTape();
+    // Keeps the data and drops the graph: evaluates first (a no-op when already evaluated), then
+    // releaseTape(), the internal drop the destructor uses.
+    void detach();
     void destroyInstance();
     
     // bfloat16_t is listed on its own: libc++ doesn't count __bf16 as arithmetic.
