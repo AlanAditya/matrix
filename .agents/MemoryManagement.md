@@ -38,7 +38,7 @@ A `shared_ptr` would make most of these bugs impossible, but it would bring back
 |---|---|
 | `buffer` | Host pointer to the data. For a view, it points *into* the parent's allocation (`parent + offset`). |
 | `metalBuffer` | `id<MTLBuffer>` wrapper around host memory (no copy). For a view, this is the **parent's** wrapper, which starts at the parent's base. |
-| `refCount` | `std::atomic<uint32_t>*`, the buffer count shared by every user of this allocation. `nullptr` = not refcounted. |
+| `refCount` | `BufferCount*`, the buffer count shared by every user of this allocation, plus the allocation's start. `nullptr` = not refcounted. |
 | `tape` | `Primitive*`, the graph node this matrix *is*. `nullptr` = plain data (a leaf with no graph). |
 | `flags` | `NON_OWNERSHIP_FLAG` (bit 0): this handle must never free `buffer`. `NON_CONTIGUOUS_FLAG` (bit 1): strides aren't packed. |
 | `array_desc` | Shape and strides. Inline up to `SBO_MAX_DIMS`; above that, a heap `SharedArrayDescriptor` with **its own** separate refcount (a third, independent count, covering only shape and stride storage). |
@@ -69,7 +69,8 @@ The cache lives on the primitive rather than in `matrix` for the reason given in
 - **Who holds +1:**
   1. every `matrix` handle whose `buffer` points into the allocation and has `refCount` set
   2. every primitive whose tape cache (`out_refcount`) points at it, including `LeafPrimitive`/`SwapLeafPrimitive`, which take +1 in their constructor
-- **Freed when it hits 0** by whoever makes the last `fetch_sub` return 1: `releaseBuffer()`, `~matrix()`, `destroyInstance()`, `~Primitive()` or `update_cache()`. That caller does `delete[] buffer; delete refCount;`.
+- **The block:** `BufferCount` (matrix.h) is a `std::atomic<uint32_t>` plus `start`, the pointer `new[]` returned. It's created with the allocation (`begin_output_refcount`, `begin_refcount`) and shared by every holder, so a view's holders share its parent's block, whatever their own `buffer` points at. `matrix` and `Primitive` don't grow; the block is 16 bytes, once per allocation.
+- **Freed when it hits 0** by whoever makes the last `fetch_sub` return 1: `releaseBuffer()`, `~matrix()`, `destroyInstance()`, `~Primitive()` or `update_cache()`, all through `release_hold(rc)`, which does `delete[] rc->start; delete rc;`. Never `delete[] buffer`: a slice's or complex part's `buffer` is an interior pointer, and any holder, including a stale handle or a tapeless view, can be the last.
 
 ### The evaluation lifecycle (why the cache holds +1)
 When an unevaluated matrix instance is forced to evaluate (e.g., by calling `.at<float>()` or `ensure_evaluated()`), this happens:
@@ -107,7 +108,7 @@ If `releaseBuffer()` also released the tape, every one of those would crash or l
 
 ### 3.3b Primitive destruction
 Because the primitive co-owns the buffer it caches, it has its own cleanup responsibilities:
-1. `~Primitive()` gives back the cache's hold: `out_refcount->fetch_sub(1)`, and if it was the last holder it deletes `out_buffer` and the counter. (`~SlicePrimitive` is the exception, §7.5.)
+1. `~Primitive()` gives back the cache's hold: `release_hold(out_refcount)`, which frees the allocation's start and the counter if it was the last holder. Views included: their cache drops the same way (§7.5).
 2. A primitive also frees any heap allocation it made itself. For example, the binary ops (Add/Sub/Mul/Div, Max/Min, Dot, Cross) destroy their `BroadcastDescriptor`s (`desc_a`/`desc_b`) in their destructors. Anything a primitive `retain()`s, it must also release (§3.3c).
 
 ### 3.3c The descriptor count (`SharedArrayDescriptor`, rank > 3 only)
@@ -119,7 +120,7 @@ Above `SBO_MAX_DIMS` (3) dims, shape and strides live in a heap `SharedArrayDesc
 ### 3.4 `update_cache(buf, metal, rc)`: the only way to change a filled cache
 ```cpp
 if (out_refcount == rc) return;                 // same allocation: the cache already holds its 1
-if (out_refcount && out_refcount->fetch_sub(1) == 1) { delete[] out_buffer; delete out_refcount; }
+if (out_refcount) release_hold(out_refcount);   // the last holder frees out_refcount->start
 out_buffer = buf; out_metal_buffer = metal; out_refcount = rc;
 out_refcount->fetch_add(1);                     // take 1 on the new allocation
 ```
@@ -262,8 +263,10 @@ if (out.buffer != (uint8_t*)input.buffer + offset * dtype_size(out.type)) {   //
 ### 7.4 Reshape is pseudo-transient
 `REQUIRES_NEW_BUFFER` (non-contiguous input) → Reshape **owns** a fresh buffer: it allocates, builds its own wrapper with the step (3) guard, and runs `reshape_eval` to pack the data. Otherwise it's a view and follows §7.1–7.3. `get_borrowed_input()` returns `nullptr` on the owning branch.
 
-### 7.5 `~SlicePrimitive`
-It releases the cache's hold with a plain `fetch_sub` and sets `out_refcount` to null so `~Primitive` does nothing. The final free happens through the `input` member's own destructor, which also holds the parent's buffer.
+### 7.5 Borrowed-cache destruction: views need nothing special
+A view's cache holds the parent's `BufferCount` like any other holder, and `~Primitive` drops it with `release_hold`. A slice, transpose, complex part or reshape view of an offset slice caches an interior pointer, but `release_hold` frees `rc->start`, so whichever holder is last frees the real allocation. View destructors only release what they `retain()`ed: transpose and reshape release their shape descriptors (§3.3c). Before `BufferCount`, these destructors dropped the cache hold early with a plain `fetch_sub` so `~Primitive` couldn't `delete[]` an interior pointer; that's gone.
+
+`tools/matrix_ops/view_lifetime_tests.mm` checks offset and nested slices, borrowed reshape views, materializing reshapes, surviving sibling handles, CPU→Metal reruns, stable refcounts, JIT rebinding and detached views that outlive their parent. Run it in the standalone harness under AddressSanitizer and Metal validation.
 
 ---
 

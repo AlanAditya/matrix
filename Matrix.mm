@@ -3359,7 +3359,7 @@ matrix matrix::broadcast_to(const size_m *target_shape, int target_dims) const {
         view.refCount = refCount;
         view.refCount->fetch_add(1, std::memory_order_relaxed);
     } else if (!(flags & NON_OWNERSHIP_FLAG)) {
-        const_cast<matrix *>(this)->refCount = new std::atomic<uint32_t>(2);
+        const_cast<matrix *>(this)->refCount = new BufferCount(2, buffer);
         view.refCount = this->refCount;
     }
     
@@ -5008,7 +5008,7 @@ void matrix::begin_refcount() {
     if (flags & NON_OWNERSHIP_FLAG)
         throw std::runtime_error(
                                  "matrix: cannot begin refcount on non-owning matrix");
-    refCount = new std::atomic<uint32_t>(1);
+    refCount = new BufferCount(1, buffer);
 }
 
 matrix matrix::stack(const std::vector<matrix>& mats, int axis) {
@@ -8764,11 +8764,7 @@ matrix matrix::insert_break(std::function<void(matrix&)> lambda, ExecutionDevice
 
 void matrix::releaseBuffer() {
     if (refCount && buffer) {
-        if (refCount->fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            // MUST CAST void* to uint8_t* before deleting!
-            delete[] static_cast<uint8_t *>(buffer);
-            delete refCount;
-        }
+        release_hold(refCount);
     } else if (flags & NON_OWNERSHIP_FLAG) {
         return;
     } else if (buffer) {
@@ -8796,11 +8792,7 @@ void matrix::destroyInstance() {
     }
     
     if (refCount) {
-        if (refCount->fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            // MUST CAST void* to uint8_t* before deleting!
-            delete[] static_cast<uint8_t *>(buffer);
-            delete refCount;
-        }
+        release_hold(refCount);
     } else if (flags & NON_OWNERSHIP_FLAG) {
         releaseTape();
         return;
@@ -9281,11 +9273,7 @@ matrix::~matrix() {
 #endif
         }
     } else {
-        if (refCount && refCount->fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            delete[] static_cast<uint8_t *>(buffer);
-            buffer = nullptr;
-            delete refCount;
-            refCount = nullptr;
+        if (refCount && release_hold(refCount)) {
 #ifdef DestructionLog
             std::cout << "deleted" << "\n";
 #endif

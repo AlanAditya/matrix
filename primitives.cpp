@@ -62,7 +62,7 @@ public:
     uint64_t version = 1;
     int64_t last_visited_pass_id = 0;
     uint8_t* out_buffer = nullptr;
-    std::atomic<uint32_t>* out_refcount = nullptr;
+    BufferCount* out_refcount = nullptr;
     id<MTLBuffer> out_metal_buffer = nil;
 
     
@@ -74,27 +74,17 @@ protected:
     // matrix::begin_refcount() refuses to do it for a matrix with a tape. Protected, so only
     // primitives can call it. See .agents/MemoryManagement.md §3.8.
     static void begin_output_refcount(matrix& out) {
-        out.refCount = new std::atomic<uint32_t>(1);
+        out.refCount = new BufferCount(1, out.buffer);
     }
 public:
 
     virtual ~Primitive() {
-        if (out_refcount) {
-            if (out_refcount->fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                if (out_buffer) delete[] static_cast<uint8_t*>(out_buffer);
-                delete out_refcount;
-            }
-        }
+        if (out_refcount) release_hold(out_refcount);
     }
 
-    void update_cache(uint8_t* new_buf, id<MTLBuffer> new_metal, std::atomic<uint32_t>* new_refcount) {
+    void update_cache(uint8_t* new_buf, id<MTLBuffer> new_metal, BufferCount* new_refcount) {
         if (out_refcount == new_refcount) return;
-        if (out_refcount) {
-            if (out_refcount->fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                if (out_buffer) delete[] static_cast<uint8_t*>(out_buffer);
-                delete out_refcount;
-            }
-        }
+        if (out_refcount) release_hold(out_refcount);
         out_buffer = new_buf;
         out_metal_buffer = new_metal;
         out_refcount = new_refcount;
@@ -1355,13 +1345,6 @@ public:
     size_t offset;
     ComplexPartPrimitive(const matrix& input_mat, size_t part) : input(ensure_graph_ready(input_mat)), offset(part) {}
 
-    ~ComplexPartPrimitive() override {
-        if (out_refcount) {
-            out_refcount->fetch_sub(1, std::memory_order_relaxed);
-            out_refcount = nullptr; // Let input.~matrix() do the final safe deletion
-        }
-    }
-
     void eval_cpu(matrix &out, EvalType eval_type) override {
         if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
@@ -1647,13 +1630,6 @@ public:
     unsqeeze_mask(input_unsqueeze_mask),
     slice_size(input_slice_size),
     offset(input_offset) {}
-    
-    ~SlicePrimitive() override {
-        if (out_refcount) {
-            out_refcount->fetch_sub(1, std::memory_order_relaxed);
-            out_refcount = nullptr; // Let input.~matrix() do the final safe deletion
-        }
-    }
     
     void eval_cpu(matrix &out, EvalType eval_type) override {
         if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
@@ -3348,14 +3324,6 @@ public:
     // destructor, so nothing else gives back this primitive's hold on the heap
     // SharedArrayDescriptor (dims > SBO_MAX_DIMS); without this it leaked one per node.
     ~ReshapePrimitive() override {
-        // A view may borrow an interior pointer (e.g. unsqueeze on an offset
-        // slice). Drop its cache hold while input is alive, so the input chain
-        // performs the final release using the allocation base. Owning reshapes
-        // keep their cache for ~Primitive to free normally.
-        if (!REQUIRES_NEW_BUFFER && out_refcount) {
-            out_refcount->fetch_sub(1, std::memory_order_relaxed);
-            out_refcount = nullptr;
-        }
         reshape_desc.release(reshape_dim);
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
@@ -3724,13 +3692,6 @@ public:
     // destructor, so nothing else gives back this primitive's hold on the heap
     // SharedArrayDescriptor (dims > SBO_MAX_DIMS); without this it leaked one per node.
     ~TransposePrimitive() override {
-        // A transpose of an offset slice still points inside the allocation.
-        // Drop the borrowed cache hold while input is alive, as SlicePrimitive
-        // does, so the final owner frees the allocation's base pointer.
-        if (out_refcount) {
-            out_refcount->fetch_sub(1, std::memory_order_relaxed);
-            out_refcount = nullptr;
-        }
         transpose_desc.release(input.dims);
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {

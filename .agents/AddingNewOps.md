@@ -140,7 +140,7 @@ Initially, we tried simply swapping the buffer of the *last node* of the compile
 * **Primitive Interface Requirements:** 
   All ops must inherit from `Primitive` and implement `eval_cpu`, `eval_metal`, `vjp`, `jvp`, and `clear_trace_checks`. If the primitive borrows memory (like Reshape or Slice), it MUST implement `get_borrowed_input()`.
 * **Raw Pointer Speed:** 
-  The engine uses raw `uint8_t*` pointers for CPU buffers and raw `MTLBuffer` for GPU, paired with explicit `std::atomic<uint32_t>` refcounts. This avoids the severe indirection penalty of standard shared pointers, guaranteeing C-style execution speeds.
+  The engine uses raw `uint8_t*` pointers for CPU buffers and raw `MTLBuffer` for GPU, paired with explicit refcounts (`BufferCount`: an atomic count plus the allocation's start, so the last holder of a view frees the right pointer). This avoids the severe indirection penalty of standard shared pointers, guaranteeing C-style execution speeds.
 * **Zero-Dimensional Scalars:**
   Scalars are fully supported as zero-dimensional tensors. Their `dims` field is `0`, their shape array is empty `{}`, and their strides array is empty `{}`. When broadcasting, dimension alignment automatically treats `dims == 0` as a scalar. For hardware execution, `collapse_dims` dynamically translates 0D tensors into safe 1D (size=1, stride=1) memory layouts, avoiding boundary crashes and the need for separate scalar dispatches.
 

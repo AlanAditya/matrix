@@ -179,6 +179,22 @@ struct data {
 };
 template <typename T> inline dtype scalar_operand_type(T scalar, dtype m);
 
+// A buffer's count: one per allocation, shared by every holder of it (the owning handle, copies,
+// views, whose count is their parent's, and primitive caches). `start` is what new[] returned, so
+// the last holder frees the allocation, whatever its own (possibly interior) pointer is.
+// See .agents/MemoryManagement.md §2.
+struct BufferCount : std::atomic<uint32_t> {
+    uint8_t* start;
+    BufferCount(uint32_t count, void* start) : std::atomic<uint32_t>(count), start(static_cast<uint8_t*>(start)) {}
+};
+// Drops one hold; the last one frees the allocation and its count. Returns whether it did.
+inline bool release_hold(BufferCount* rc) {
+    if (rc->fetch_sub(1, std::memory_order_acq_rel) != 1) return false;
+    delete[] rc->start;
+    delete rc;
+    return true;
+}
+
 class matrix {
 public:
     array_descriptor array_desc;
@@ -186,7 +202,7 @@ public:
     void *buffer = nullptr;
     size_t total_size;
     id<MTLBuffer> metalBuffer = nil;
-    std::atomic<uint32_t> *refCount = nil;
+    BufferCount *refCount = nil;
     Primitive *tape = nullptr;
     
     uint32_t dims = 0;
