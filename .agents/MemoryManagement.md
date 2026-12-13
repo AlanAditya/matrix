@@ -177,10 +177,12 @@ Partition of responsibility: a matrix with a tape is an instance, and its buffer
 
 ```cpp
 void eval_metal(matrix& out, EvalType eval_type) override {
-    // (1) Inputs, DFS first: recurse into unevaluated inputs, otherwise give an already-evaluated
-    //     (e.g. CPU-evaluated) input a wrapper if it's big enough to need one.
-    if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); }
-    else { a.update_from_trace(); ensure_metal_buffer(a); }
+    // (1) Inputs, DFS first: sync the handle with its tape's cache (before the recursion, which
+    //     writes through this handle), recurse into unevaluated inputs, otherwise give an
+    //     already-evaluated (e.g. CPU-evaluated) input a wrapper if it's big enough to need one.
+    a.update_from_trace();
+    if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); }
+    else { ensure_metal_buffer(a); }
 
     // (2) Output memory: take it from the tape cache, or allocate once and fill the (empty) cache.
     if (!out.buffer) {
@@ -329,7 +331,7 @@ Bugs 5 and 6 were verified standalone with a live-descriptor counter: before the
 ## 10. Checklist for writing or changing a primitive
 
 - [ ] Constructor wraps inputs in `ensure_graph_ready()`.
-- [ ] `eval_metal` inputs: recurse if unevaluated, else `update_from_trace()` + `ensure_metal_buffer()`.
+- [ ] Inputs (both devices): `update_from_trace()` **first**, then evaluate through it if `in.tape && !in.tape->evaluated`; on Metal, else `ensure_metal_buffer()`.
 - [ ] Output setup (allocation, refcount, wrapper) is all **before** the single `COMPILE_TRACE` return, with no early return on a sub-path.
 - [ ] **Owning:** allocate once, fill the empty cache directly, and include the `if (!out_metal_buffer)` guard with its comment.
 - [ ] **View:** borrow the parent's buffer at the offset, `get_borrowed_input()` returns `&input`, use the inherit hand-off, never `buildMetalBuffer()`, rebind check against `parent + offset`, rebind cache via `update_cache()`.

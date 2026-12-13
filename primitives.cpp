@@ -196,10 +196,10 @@ public:
     }
 
     void eval_cpu(matrix& out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
-        if (kernel.tape && !kernel.tape->evaluated) { kernel.tape->eval_cpu(kernel, eval_type); }
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
         kernel.update_from_trace();
+        if (kernel.tape && !kernel.tape->evaluated) { kernel.tape->eval_cpu(kernel, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -234,12 +234,12 @@ public:
     }
 
     void eval_metal(matrix& out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
-        if (kernel.tape && !kernel.tape->evaluated) { kernel.tape->eval_metal(kernel, eval_type); kernel.update_from_trace(); } else {
-            kernel.update_from_trace();
+        kernel.update_from_trace();
+        if (kernel.tape && !kernel.tape->evaluated) { kernel.tape->eval_metal(kernel, eval_type); } else {
             ensure_metal_buffer(kernel);
         }
         if (!out.buffer) {
@@ -435,10 +435,10 @@ public:
         dims_collapsed = true;
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -465,12 +465,12 @@ public:
 
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
-            a.update_from_trace();
+        a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); b.update_from_trace(); } else {
-            b.update_from_trace();
+        b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -596,10 +596,10 @@ class SubtractionPrimitive : public Primitive {
     SubtractionPrimitive(const matrix& a, const matrix& b) : a(ensure_graph_ready(a)), b(ensure_graph_ready(b)) {
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -624,12 +624,12 @@ class SubtractionPrimitive : public Primitive {
         a.subtract_cpu_brodcasted(b, out, eval_type);
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
-            a.update_from_trace();
+        a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); b.update_from_trace(); } else {
-            b.update_from_trace();
+        b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -752,10 +752,10 @@ class MultiplicationPrimitive : public Primitive {
     MultiplicationPrimitive(const matrix& a, const matrix& b) : a(ensure_graph_ready(a)), b(ensure_graph_ready(b)) {
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -779,12 +779,12 @@ class MultiplicationPrimitive : public Primitive {
         a.multiply_cpu_brodcasted(b, out, eval_type);
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
-            a.update_from_trace();
+        a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); b.update_from_trace(); } else {
-            b.update_from_trace();
+        b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -915,10 +915,10 @@ class DivisionPrimitive : public Primitive {
     DivisionPrimitive(const matrix& a, const matrix& b) : a(ensure_graph_ready(a)), b(ensure_graph_ready(b)) {
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -943,12 +943,12 @@ class DivisionPrimitive : public Primitive {
         a.divide_cpu_brodcasted(b, out, eval_type);
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
-            a.update_from_trace();
+        a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); b.update_from_trace(); } else {
-            b.update_from_trace();
+        b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -1076,8 +1076,8 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         for (size_t i = 0; i < inputs.size(); i++) {
-            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_cpu(inputs[i], eval_type); }
             inputs[i].update_from_trace();
+            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_cpu(inputs[i], eval_type); }
         }
 
         if (!out.buffer) {
@@ -1105,8 +1105,8 @@ public:
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         for (size_t i = 0; i < inputs.size(); i++) {
-            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_metal(inputs[i], eval_type); inputs[i].update_from_trace(); } else {
-                inputs[i].update_from_trace();
+            inputs[i].update_from_trace();
+            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_metal(inputs[i], eval_type); } else {
                 ensure_metal_buffer(inputs[i]);
             }
         }
@@ -1226,10 +1226,10 @@ public:
     ComplexPrimitive(const matrix& re, const matrix& im) : re(ensure_graph_ready(re)), im(ensure_graph_ready(im)) {
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (re.tape && !re.tape->evaluated) { re.tape->eval_cpu(re, eval_type); }
-        if (im.tape && !im.tape->evaluated) { im.tape->eval_cpu(im, eval_type); }
         re.update_from_trace();
+        if (re.tape && !re.tape->evaluated) { re.tape->eval_cpu(re, eval_type); }
         im.update_from_trace();
+        if (im.tape && !im.tape->evaluated) { im.tape->eval_cpu(im, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -1254,12 +1254,12 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (re.tape && !re.tape->evaluated) { re.tape->eval_metal(re, eval_type); re.update_from_trace(); } else {
-            re.update_from_trace();
+        re.update_from_trace();
+        if (re.tape && !re.tape->evaluated) { re.tape->eval_metal(re, eval_type); } else {
             ensure_metal_buffer(re);
         }
-        if (im.tape && !im.tape->evaluated) { im.tape->eval_metal(im, eval_type); im.update_from_trace(); } else {
-            im.update_from_trace();
+        im.update_from_trace();
+        if (im.tape && !im.tape->evaluated) { im.tape->eval_metal(im, eval_type); } else {
             ensure_metal_buffer(im);
         }
         if (!out.buffer) {
@@ -1346,8 +1346,8 @@ public:
     ComplexPartPrimitive(const matrix& input_mat, size_t part) : input(ensure_graph_ready(input_mat)), offset(part) {}
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -1381,8 +1381,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -1471,8 +1471,8 @@ public:
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
         for (size_t i = 0; i < inputs.size(); i++) {
-            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_cpu(inputs[i], eval_type); }
             inputs[i].update_from_trace();
+            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_cpu(inputs[i], eval_type); }
         }
 
         if (!out.buffer) {
@@ -1500,8 +1500,8 @@ public:
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
         for (size_t i = 0; i < inputs.size(); i++) {
-            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_metal(inputs[i], eval_type); inputs[i].update_from_trace(); } else {
-                inputs[i].update_from_trace();
+            inputs[i].update_from_trace();
+            if (inputs[i].tape && !inputs[i].tape->evaluated) { inputs[i].tape->eval_metal(inputs[i], eval_type); } else {
                 ensure_metal_buffer(inputs[i]);
             }
         }
@@ -1632,8 +1632,8 @@ public:
     offset(input_offset) {}
     
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -1672,8 +1672,8 @@ public:
         if (evaluated) {return;} else {evaluated = true;}
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -1809,10 +1809,10 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
-        if (rhs.tape && !rhs.tape->evaluated) { rhs.tape->eval_cpu(rhs, eval_type); }
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
         rhs.update_from_trace();
+        if (rhs.tape && !rhs.tape->evaluated) { rhs.tape->eval_cpu(rhs, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -1845,12 +1845,12 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
-        if (rhs.tape && !rhs.tape->evaluated) { rhs.tape->eval_metal(rhs, eval_type); rhs.update_from_trace(); } else {
-            rhs.update_from_trace();
+        rhs.update_from_trace();
+        if (rhs.tape && !rhs.tape->evaluated) { rhs.tape->eval_metal(rhs, eval_type); } else {
             ensure_metal_buffer(rhs);
         }
         if (!out.buffer) {
@@ -1985,8 +1985,8 @@ public:
         : input(input_mat), axis(input_axis), keepdims(input_keepdims) {}
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -2011,8 +2011,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -2126,8 +2126,8 @@ public:
         : input(input_mat), axis(input_axis), keepdims(input_keepdims) {}
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -2152,8 +2152,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -2274,10 +2274,10 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -2302,12 +2302,12 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
-            a.update_from_trace();
+        a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); b.update_from_trace(); } else {
-            b.update_from_trace();
+        b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -2405,10 +2405,10 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (n.tape && !n.tape->evaluated) { n.tape->eval_cpu(n, eval_type); }
-        if (r.tape && !r.tape->evaluated) { r.tape->eval_cpu(r, eval_type); }
         n.update_from_trace();
+        if (n.tape && !n.tape->evaluated) { n.tape->eval_cpu(n, eval_type); }
         r.update_from_trace();
+        if (r.tape && !r.tape->evaluated) { r.tape->eval_cpu(r, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -2433,12 +2433,12 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (n.tape && !n.tape->evaluated) { n.tape->eval_metal(n, eval_type); n.update_from_trace(); } else {
-            n.update_from_trace();
+        n.update_from_trace();
+        if (n.tape && !n.tape->evaluated) { n.tape->eval_metal(n, eval_type); } else {
             ensure_metal_buffer(n);
         }
-        if (r.tape && !r.tape->evaluated) { r.tape->eval_metal(r, eval_type); r.update_from_trace(); } else {
-            r.update_from_trace();
+        r.update_from_trace();
+        if (r.tape && !r.tape->evaluated) { r.tape->eval_metal(r, eval_type); } else {
             ensure_metal_buffer(r);
         }
         if (!out.buffer) {
@@ -2539,10 +2539,10 @@ public:
         dims_collapsed = true;
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -2567,12 +2567,12 @@ public:
     }
     
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
-            a.update_from_trace();
+        a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); b.update_from_trace(); } else {
-            b.update_from_trace();
+        b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -2694,10 +2694,10 @@ public:
         dims_collapsed = true;
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -2722,12 +2722,12 @@ public:
     }
     
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
-            a.update_from_trace();
+        a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); b.update_from_trace(); } else {
-            b.update_from_trace();
+        b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -2842,8 +2842,8 @@ public:
     SumPrimitive(matrix& input_mat, int input_axis, bool input_NoRed): input(input_mat), axis(input_axis), NoRed (input_NoRed) {
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -2869,8 +2869,8 @@ public:
         
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -2991,10 +2991,10 @@ public:
         offset(input_offset), padding_range(input_padding_range), out_shape(output_shape) {
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
-        if (value.tape && !value.tape->evaluated) { value.tape->eval_cpu(value, eval_type); };
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         value.update_from_trace();
+        if (value.tape && !value.tape->evaluated) { value.tape->eval_cpu(value, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -3020,12 +3020,12 @@ public:
 
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
-        if (value.tape && !value.tape->evaluated) { value.tape->eval_metal(value, eval_type); value.update_from_trace(); } else {
-            value.update_from_trace();
+        value.update_from_trace();
+        if (value.tape && !value.tape->evaluated) { value.tape->eval_metal(value, eval_type); } else {
             ensure_metal_buffer(value);
         }
         if (!out.buffer) {
@@ -3157,8 +3157,8 @@ public:
         brodcast_desc.release(broadcasted_dims);
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -3196,8 +3196,8 @@ public:
         if (evaluated) {return;} else {evaluated = true;}
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -3327,8 +3327,8 @@ public:
         reshape_desc.release(reshape_dim);
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -3378,8 +3378,8 @@ public:
         }
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -3523,8 +3523,8 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -3549,8 +3549,8 @@ public:
         input.astype(out, new_type, eval_type, ExecutionDevice::CPU);
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -3695,8 +3695,8 @@ public:
         transpose_desc.release(input.dims);
     }
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -3733,8 +3733,8 @@ public:
         if (evaluated) {return;} else {evaluated = true;}
     };
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -3861,8 +3861,8 @@ public:
     
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (outer_input.tape && !outer_input.tape->evaluated) { outer_input.tape->eval_cpu(outer_input, eval_type); }
         outer_input.update_from_trace();
+        if (outer_input.tape && !outer_input.tape->evaluated) { outer_input.tape->eval_cpu(outer_input, eval_type); }
         
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -3908,8 +3908,8 @@ public:
         
     }
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (outer_input.tape && !outer_input.tape->evaluated) { outer_input.tape->eval_metal(outer_input, eval_type); outer_input.update_from_trace(); } else {
-            outer_input.update_from_trace();
+        outer_input.update_from_trace();
+        if (outer_input.tape && !outer_input.tape->evaluated) { outer_input.tape->eval_metal(outer_input, eval_type); } else {
             ensure_metal_buffer(outer_input);
         }
         if (!out.buffer) {
@@ -4069,8 +4069,8 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         for (auto& o_in : outer_inputs) {
-            if (o_in.tape && !o_in.tape->evaluated) { o_in.tape->eval_cpu(o_in, eval_type); }
             o_in.update_from_trace();
+            if (o_in.tape && !o_in.tape->evaluated) { o_in.tape->eval_cpu(o_in, eval_type); }
         }
         
         for (auto& out_i : outer_outputs) {
@@ -4131,8 +4131,8 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         for (auto& o_in : outer_inputs) {
-            if (o_in.tape && !o_in.tape->evaluated) { o_in.tape->eval_metal(o_in, eval_type); o_in.update_from_trace(); } else {
-                o_in.update_from_trace();
+            o_in.update_from_trace();
+            if (o_in.tape && !o_in.tape->evaluated) { o_in.tape->eval_metal(o_in, eval_type); } else {
                 ensure_metal_buffer(o_in);
             }
         }
@@ -4272,8 +4272,8 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4299,8 +4299,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -4416,8 +4416,8 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4443,8 +4443,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -4552,8 +4552,8 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4576,8 +4576,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -4681,8 +4681,8 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4707,8 +4707,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -4815,8 +4815,8 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4840,8 +4840,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -4947,8 +4947,8 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -4972,8 +4972,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -5080,8 +5080,8 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -5105,8 +5105,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -5213,8 +5213,8 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -5239,8 +5239,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -5345,8 +5345,8 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -5371,8 +5371,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -5486,10 +5486,10 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
-        if (b_transposed.tape && !b_transposed.tape->evaluated) { b_transposed.tape->eval_cpu(b_transposed, eval_type); }
         a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
         b_transposed.update_from_trace();
+        if (b_transposed.tape && !b_transposed.tape->evaluated) { b_transposed.tape->eval_cpu(b_transposed, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -5514,12 +5514,12 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
-            a.update_from_trace();
+        a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
-        if (b_transposed.tape && !b_transposed.tape->evaluated) { b_transposed.tape->eval_metal(b_transposed, eval_type); b_transposed.update_from_trace(); } else {
-            b_transposed.update_from_trace();
+        b_transposed.update_from_trace();
+        if (b_transposed.tape && !b_transposed.tape->evaluated) { b_transposed.tape->eval_metal(b_transposed, eval_type); } else {
             ensure_metal_buffer(b_transposed);
         }
         if (!out.buffer) {
@@ -5641,10 +5641,10 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -5669,12 +5669,12 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
-            a.update_from_trace();
+        a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); b.update_from_trace(); } else {
-            b.update_from_trace();
+        b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -5786,6 +5786,7 @@ public:
         : input(input), lambda(lambda), boundary_exec_device(exec_device) {}
 
     void eval_cpu(matrix& out, EvalType eval_type) override {
+        input.update_from_trace();
         if (input.tape && !input.tape->evaluated) { 
             if (boundary_exec_device == ExecutionDevice::METAL) {
                 input.tape->eval_metal(input, eval_type);
@@ -5793,7 +5794,6 @@ public:
                 input.tape->eval_cpu(input, eval_type);
             }
         };
-        input.update_from_trace();
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -5823,6 +5823,7 @@ public:
     }
 
     void eval_metal(matrix& out, EvalType eval_type) override {
+        input.update_from_trace();
         if (input.tape && !input.tape->evaluated) {
             if (boundary_exec_device == ExecutionDevice::METAL) {
                 input.tape->eval_metal(input, eval_type);
@@ -5830,7 +5831,6 @@ public:
                 input.tape->eval_cpu(input, eval_type);
             }
         };
-        input.update_from_trace();
         ensure_metal_buffer(input);
 
         if (!out.buffer) {
@@ -5948,10 +5948,10 @@ public:
     matrix* get_borrowed_input() override { return nullptr; } // Allocates new memory
     
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (source.tape && !source.tape->evaluated) { source.tape->eval_cpu(source, eval_type); }
-        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_cpu(indices, eval_type); }
         source.update_from_trace();
+        if (source.tape && !source.tape->evaluated) { source.tape->eval_cpu(source, eval_type); }
         indices.update_from_trace();
+        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_cpu(indices, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -5976,12 +5976,12 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (source.tape && !source.tape->evaluated) { source.tape->eval_metal(source, eval_type); source.update_from_trace(); } else {
-            source.update_from_trace();
+        source.update_from_trace();
+        if (source.tape && !source.tape->evaluated) { source.tape->eval_metal(source, eval_type); } else {
             ensure_metal_buffer(source);
         }
-        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_metal(indices, eval_type); indices.update_from_trace(); } else {
-            indices.update_from_trace();
+        indices.update_from_trace();
+        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_metal(indices, eval_type); } else {
             ensure_metal_buffer(indices);
         }
         if (!out.buffer) {
@@ -6126,12 +6126,12 @@ public:
     }
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (dst.tape && !dst.tape->evaluated) { dst.tape->eval_cpu(dst, eval_type); }
-        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_cpu(indices, eval_type); }
-        if (updates.tape && !updates.tape->evaluated) { updates.tape->eval_cpu(updates, eval_type); }
         dst.update_from_trace();
+        if (dst.tape && !dst.tape->evaluated) { dst.tape->eval_cpu(dst, eval_type); }
         indices.update_from_trace();
+        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_cpu(indices, eval_type); }
         updates.update_from_trace();
+        if (updates.tape && !updates.tape->evaluated) { updates.tape->eval_cpu(updates, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -6161,16 +6161,16 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (dst.tape && !dst.tape->evaluated) { dst.tape->eval_metal(dst, eval_type); dst.update_from_trace(); } else {
-            dst.update_from_trace();
+        dst.update_from_trace();
+        if (dst.tape && !dst.tape->evaluated) { dst.tape->eval_metal(dst, eval_type); } else {
             ensure_metal_buffer(dst);
         }
-        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_metal(indices, eval_type); indices.update_from_trace(); } else {
-            indices.update_from_trace();
+        indices.update_from_trace();
+        if (indices.tape && !indices.tape->evaluated) { indices.tape->eval_metal(indices, eval_type); } else {
             ensure_metal_buffer(indices);
         }
-        if (updates.tape && !updates.tape->evaluated) { updates.tape->eval_metal(updates, eval_type); updates.update_from_trace(); } else {
-            updates.update_from_trace();
+        updates.update_from_trace();
+        if (updates.tape && !updates.tape->evaluated) { updates.tape->eval_metal(updates, eval_type); } else {
             ensure_metal_buffer(updates);
         }
         // dst is copied into out with copyGPUinplace, whose blit fast path has no setBytes
@@ -6296,8 +6296,8 @@ public:
     matrix* get_borrowed_input() override { return nullptr; } // Allocates new memory
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
 
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -6322,8 +6322,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -6427,10 +6427,10 @@ public:
     }
     
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, eval_type); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, eval_type); }
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -6451,12 +6451,12 @@ public:
         a.cross_cpu_brodcasted(b, out);
     }
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); a.update_from_trace(); } else {
-            a.update_from_trace();
+        a.update_from_trace();
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_metal(a, eval_type); } else {
             ensure_metal_buffer(a);
         }
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); b.update_from_trace(); } else {
-            b.update_from_trace();
+        b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_metal(b, eval_type); } else {
             ensure_metal_buffer(b);
         }
         if (!out.buffer) {
@@ -6655,8 +6655,8 @@ public:
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
         for (auto& in : inputs) {
-            if (in.tape && !in.tape->evaluated) { in.tape->eval_cpu(in, eval_type); }
             in.update_from_trace();
+            if (in.tape && !in.tape->evaluated) { in.tape->eval_cpu(in, eval_type); }
         }
         if (!out.buffer) {
             if (out.tape->out_buffer) {
@@ -6681,8 +6681,8 @@ public:
 
     void eval_metal(matrix &out, EvalType eval_type) override {
         for (auto& in : inputs) {
-            if (in.tape && !in.tape->evaluated) { in.tape->eval_metal(in, eval_type); in.update_from_trace(); } else {
-                in.update_from_trace();
+            in.update_from_trace();
+            if (in.tape && !in.tape->evaluated) { in.tape->eval_metal(in, eval_type); } else {
                 ensure_metal_buffer(in);
             }
         }
@@ -6787,10 +6787,10 @@ public:
         : a(ensure_graph_ready(ins[0])), b(ensure_graph_ready(ins[1])), output_shape(shape) {}
 
     void eval_cpu(matrix& out, EvalType t) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
         a.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -6815,12 +6815,14 @@ public:
     void eval_metal(matrix& out, EvalType t) override {
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
+            a.update_from_trace();
             if (a.tape && !a.tape->evaluated) {
-                a.tape->eval_metal(a, t); a.update_from_trace();
-            } else { a.update_from_trace(); ensure_metal_buffer(a); }
+                a.tape->eval_metal(a, t);
+            } else { ensure_metal_buffer(a); }
+            b.update_from_trace();
             if (b.tape && !b.tape->evaluated) {
-                b.tape->eval_metal(b, t); b.update_from_trace();
-            } else { b.update_from_trace(); ensure_metal_buffer(b); }
+                b.tape->eval_metal(b, t);
+            } else { ensure_metal_buffer(b); }
         }
         if (!out.buffer) {
             if (out_buffer) {
@@ -6900,8 +6902,8 @@ public:
         : input(ensure_graph_ready(ins[0])), output_shape(shape) {}
 
     void eval_cpu(matrix& out, EvalType t) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, t); }
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -6926,9 +6928,10 @@ public:
     void eval_metal(matrix& out, EvalType t) override {
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
+            input.update_from_trace();
             if (input.tape && !input.tape->evaluated) {
-                input.tape->eval_metal(input, t); input.update_from_trace();
-            } else { input.update_from_trace(); ensure_metal_buffer(input); }
+                input.tape->eval_metal(input, t);
+            } else { ensure_metal_buffer(input); }
         }
         if (!out.buffer) {
             if (out_buffer) {
@@ -6994,8 +6997,8 @@ public:
         : input(ensure_graph_ready(ins[0])), output_shape(shape) {}
 
     void eval_cpu(matrix& out, EvalType t) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, t); }
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7020,9 +7023,10 @@ public:
     void eval_metal(matrix& out, EvalType t) override {
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
+            input.update_from_trace();
             if (input.tape && !input.tape->evaluated) {
-                input.tape->eval_metal(input, t); input.update_from_trace();
-            } else { input.update_from_trace(); ensure_metal_buffer(input); }
+                input.tape->eval_metal(input, t);
+            } else { ensure_metal_buffer(input); }
         }
         if (!out.buffer) {
             if (out_buffer) {
@@ -7089,10 +7093,10 @@ public:
         : a(ensure_graph_ready(ins[0])), b(ensure_graph_ready(ins[1])), output_shape(shape) {}
 
     void eval_cpu(matrix& out, EvalType t) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
         a.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7117,12 +7121,14 @@ public:
     void eval_metal(matrix& out, EvalType t) override {
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
+            a.update_from_trace();
             if (a.tape && !a.tape->evaluated) {
-                a.tape->eval_metal(a, t); a.update_from_trace();
-            } else { a.update_from_trace(); ensure_metal_buffer(a); }
+                a.tape->eval_metal(a, t);
+            } else { ensure_metal_buffer(a); }
+            b.update_from_trace();
             if (b.tape && !b.tape->evaluated) {
-                b.tape->eval_metal(b, t); b.update_from_trace();
-            } else { b.update_from_trace(); ensure_metal_buffer(b); }
+                b.tape->eval_metal(b, t);
+            } else { ensure_metal_buffer(b); }
         }
         if (!out.buffer) {
             if (out_buffer) {
@@ -7199,10 +7205,10 @@ public:
         : a(ensure_graph_ready(ins[0])), b(ensure_graph_ready(ins[1])), output_shape(shape) {}
 
     void eval_cpu(matrix& out, EvalType t) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
         a.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7227,12 +7233,14 @@ public:
     void eval_metal(matrix& out, EvalType t) override {
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
+            a.update_from_trace();
             if (a.tape && !a.tape->evaluated) {
-                a.tape->eval_metal(a, t); a.update_from_trace();
-            } else { a.update_from_trace(); ensure_metal_buffer(a); }
+                a.tape->eval_metal(a, t);
+            } else { ensure_metal_buffer(a); }
+            b.update_from_trace();
             if (b.tape && !b.tape->evaluated) {
-                b.tape->eval_metal(b, t); b.update_from_trace();
-            } else { b.update_from_trace(); ensure_metal_buffer(b); }
+                b.tape->eval_metal(b, t);
+            } else { ensure_metal_buffer(b); }
         }
         if (!out.buffer) {
             if (out_buffer) {
@@ -7309,10 +7317,10 @@ public:
         : a(ensure_graph_ready(ins[0])), b(ensure_graph_ready(ins[1])), output_shape(shape) {}
 
     void eval_cpu(matrix& out, EvalType t) override {
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
         a.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7337,12 +7345,14 @@ public:
     void eval_metal(matrix& out, EvalType t) override {
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
+            a.update_from_trace();
             if (a.tape && !a.tape->evaluated) {
-                a.tape->eval_metal(a, t); a.update_from_trace();
-            } else { a.update_from_trace(); ensure_metal_buffer(a); }
+                a.tape->eval_metal(a, t);
+            } else { ensure_metal_buffer(a); }
+            b.update_from_trace();
             if (b.tape && !b.tape->evaluated) {
-                b.tape->eval_metal(b, t); b.update_from_trace();
-            } else { b.update_from_trace(); ensure_metal_buffer(b); }
+                b.tape->eval_metal(b, t);
+            } else { ensure_metal_buffer(b); }
         }
         if (!out.buffer) {
             if (out_buffer) {
@@ -7420,12 +7430,12 @@ public:
         : cond(ensure_graph_ready(ins[0])), a(ensure_graph_ready(ins[1])), b(ensure_graph_ready(ins[2])), output_shape(shape) {}
 
     void eval_cpu(matrix& out, EvalType t) override {
-        if (cond.tape && !cond.tape->evaluated) { cond.tape->eval_cpu(cond, t); }
         cond.update_from_trace();
-        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
+        if (cond.tape && !cond.tape->evaluated) { cond.tape->eval_cpu(cond, t); }
         a.update_from_trace();
-        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
+        if (a.tape && !a.tape->evaluated) { a.tape->eval_cpu(a, t); }
         b.update_from_trace();
+        if (b.tape && !b.tape->evaluated) { b.tape->eval_cpu(b, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7450,15 +7460,18 @@ public:
     void eval_metal(matrix& out, EvalType t) override {
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
+            cond.update_from_trace();
             if (cond.tape && !cond.tape->evaluated) {
-                cond.tape->eval_metal(cond, t); cond.update_from_trace();
-            } else { cond.update_from_trace(); ensure_metal_buffer(cond); }
+                cond.tape->eval_metal(cond, t);
+            } else { ensure_metal_buffer(cond); }
+            a.update_from_trace();
             if (a.tape && !a.tape->evaluated) {
-                a.tape->eval_metal(a, t); a.update_from_trace();
-            } else { a.update_from_trace(); ensure_metal_buffer(a); }
+                a.tape->eval_metal(a, t);
+            } else { ensure_metal_buffer(a); }
+            b.update_from_trace();
             if (b.tape && !b.tape->evaluated) {
-                b.tape->eval_metal(b, t); b.update_from_trace();
-            } else { b.update_from_trace(); ensure_metal_buffer(b); }
+                b.tape->eval_metal(b, t);
+            } else { ensure_metal_buffer(b); }
         }
         if (!out.buffer) {
             if (out_buffer) {
@@ -7547,10 +7560,10 @@ public:
         : start(ensure_graph_ready(ins[0])), step(ensure_graph_ready(ins[1])), output_shape(shape) {}
 
     void eval_cpu(matrix& out, EvalType t) override {
-        if (start.tape && !start.tape->evaluated) { start.tape->eval_cpu(start, t); }
         start.update_from_trace();
-        if (step.tape && !step.tape->evaluated) { step.tape->eval_cpu(step, t); }
+        if (start.tape && !start.tape->evaluated) { start.tape->eval_cpu(start, t); }
         step.update_from_trace();
+        if (step.tape && !step.tape->evaluated) { step.tape->eval_cpu(step, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7575,12 +7588,14 @@ public:
     void eval_metal(matrix& out, EvalType t) override {
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
+            start.update_from_trace();
             if (start.tape && !start.tape->evaluated) {
-                start.tape->eval_metal(start, t); start.update_from_trace();
-            } else { start.update_from_trace(); ensure_metal_buffer(start); }
+                start.tape->eval_metal(start, t);
+            } else { ensure_metal_buffer(start); }
+            step.update_from_trace();
             if (step.tape && !step.tape->evaluated) {
-                step.tape->eval_metal(step, t); step.update_from_trace();
-            } else { step.update_from_trace(); ensure_metal_buffer(step); }
+                step.tape->eval_metal(step, t);
+            } else { ensure_metal_buffer(step); }
         }
         if (!out.buffer) {
             if (out_buffer) {
@@ -7656,8 +7671,8 @@ public:
         : value(ensure_graph_ready(ins[0])), output_shape(shape) {}
 
     void eval_cpu(matrix& out, EvalType t) override {
-        if (value.tape && !value.tape->evaluated) { value.tape->eval_cpu(value, t); }
         value.update_from_trace();
+        if (value.tape && !value.tape->evaluated) { value.tape->eval_cpu(value, t); }
         if (!out.buffer) {
             if (out_buffer) {
                 out.buffer = out_buffer;
@@ -7682,9 +7697,10 @@ public:
     void eval_metal(matrix& out, EvalType t) override {
         // Empty outputs require no input data and cannot have a Metal wrapper.
         if (out.total_size) {
+            value.update_from_trace();
             if (value.tape && !value.tape->evaluated) {
-                value.tape->eval_metal(value, t); value.update_from_trace();
-            } else { value.update_from_trace(); ensure_metal_buffer(value); }
+                value.tape->eval_metal(value, t);
+            } else { ensure_metal_buffer(value); }
         }
         if (!out.buffer) {
             if (out_buffer) {
@@ -7753,8 +7769,8 @@ public:
         : input(input_mat), axis(input_axis), keepdims(input_keepdims) {}
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -7777,8 +7793,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {
@@ -7861,8 +7877,8 @@ public:
         : input(input_mat), axis(input_axis), keepdims(input_keepdims) {}
 
     void eval_cpu(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); };
         if (!out.buffer) {
             if (out.tape->out_buffer) {
                 out.buffer = out.tape->out_buffer;
@@ -7885,8 +7901,8 @@ public:
     }
 
     void eval_metal(matrix &out, EvalType eval_type) override {
-        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); input.update_from_trace(); } else {
-            input.update_from_trace();
+        input.update_from_trace();
+        if (input.tape && !input.tape->evaluated) { input.tape->eval_metal(input, eval_type); } else {
             ensure_metal_buffer(input);
         }
         if (!out.buffer) {

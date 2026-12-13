@@ -70,12 +70,14 @@ The violation is in Phase 3. `matrix::add_cpu_brodcasted` / `matrix::add_gpu_bro
 
 Every real primitive's `eval_cpu(matrix& out, EvalType eval_type)` follows the same fixed structure, in this order. Understanding *why* each step exists matters more than copying the shape:
 
-1. **Recurse into each input, then unconditionally re-sync it:**
+1. **Sync each input with its tape, then recurse into it:**
    ```cpp
-   if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
    input.update_from_trace();
+   if (input.tape && !input.tape->evaluated) { input.tape->eval_cpu(input, eval_type); }
    ```
    The `!evaluated` guard exists purely to stop recomputation when a tape is shared by multiple parents (a diamond dependency / shared subexpression) — the first parent to reach it does the real work and flips `evaluated = true`; every later parent must skip re-running the compute. But the guard also skips the *entire* function call when it's false, including whatever buffer-adoption logic lives inside it (step 2 below). Since `input` here is frequently a distinct `matrix` object per parent (its own copy from `ensure_graph_ready`) rather than the exact instance that did the computing, its own `buffer` field can still be null even though `input.tape->out_buffer` is already valid. `update_from_trace()` is called *unconditionally*, outside the guard, specifically to un-stale this instance regardless of whether the guarded call actually ran. This is not optional boilerplate — skip it and shared-subexpression graphs silently read null/stale buffers.
+
+   It comes **before** the recursion: the recursion passes this handle as the node's `out`, and the node writes into `out.buffer` when it's set. The primitive's cache is the source of truth, so a handle left on an old buffer (the cache was moved, e.g. a compiled graph's per-call output buffer) would make the node write the old buffer. Synced first, it writes the cache's. On a first evaluation both are null and the sync does nothing.
 
 2. **Adopt-or-allocate the output buffer**, unconditionally, before checking `evaluated`:
    ```cpp
@@ -100,7 +102,7 @@ Every real primitive's `eval_cpu(matrix& out, EvalType eval_type)` follows the s
    This block is why `matrix::eval_cpu()`'s own trailing `update_from_trace()` call is a no-op for most primitives when called at the top level (no `!evaluated` guard sits above the root call, so this block always runs) — it only matters at the root for primitive types that skip this block entirely (`LeafPrimitive`, `SwapLeafPrimitive`), or after a `SwapLeafPrimitive` hot-swap leaves a stale pointer behind.
 
    `eval_cpu` never touches Metal: no `buildMetalBuffer()` anywhere on the CPU path (fixed in `844928d`, it used to build one on every allocation). **`eval_metal` differs in three places**, all explained in [[MemoryManagement]] §5–7:
-   - **Inputs:** `if (in.tape && !in.tape->evaluated) { in.tape->eval_metal(in, t); in.update_from_trace(); } else { in.update_from_trace(); ensure_metal_buffer(in); }`. An input that was already evaluated (for example on the CPU) gets a wrapper if it's larger than 4096 bytes; smaller ones are inlined by `setBufferOrBytes`.
+   - **Inputs:** `in.update_from_trace(); if (in.tape && !in.tape->evaluated) { in.tape->eval_metal(in, t); } else { ensure_metal_buffer(in); }`. An input that was already evaluated (for example on the CPU) gets a wrapper if it's larger than 4096 bytes; smaller ones are inlined by `setBufferOrBytes`.
    - **Owning node:** the allocate branch also calls `out.buildMetalBuffer()`, **and** right after this block comes the rerun guard `if (!out_metal_buffer) { out.buildMetalBuffer(); out_metal_buffer = out.metalBuffer; }`. A graph last run on the CPU has memory but no wrapper, so the allocate branch is skipped and this guard is the only place left in the DFS to build one ([[MemoryManagement]] §6.4). Copy it, with its comment, into every new owning primitive.
    - **View (transient) node:** it borrows the parent's buffer at an offset, **never** calls `buildMetalBuffer()`, and instead inherits the parent's wrapper (`if (out.metalBuffer != input.metalBuffer) { ... }`). Its rebind check compares against `input.buffer + offset`, and it updates the cache with `update_cache()`. Model it on `SlicePrimitive` ([[MemoryManagement]] §7).
 
