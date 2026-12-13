@@ -122,7 +122,7 @@ For GPU-backed ops, Phase 3 ends by dispatching a compute pipeline state that is
 The engine is heavily optimized to avoid deep copies. It decouples Graph Building (Topology) and Memory Allocation from actual Execution. 
 
 ### 3.1 The SwapLeafPrimitive Mechanism (Head Chopping)
-When JIT-compiling a subgraph (like in `grad_graph_gpu`), we substitute the external input leaves with `SwapLeafPrimitive` nodes. 
+When JIT-compiling a subgraph (like in `jit_graph_gpu`), we substitute the external input leaves with `SwapLeafPrimitive` nodes. 
 During execution (`CompiledNodePrimitive`), the outer graph physically yields its memory buffer to the inner compiled graph (`outer_input.shareBuffer(sample_parameter)`). 
 `shareBuffer` updates the `SwapLeafPrimitive`'s tape cache; every node holding the placeholder picks the new buffer up with `update_from_trace()` when the graph executes, and views rebind (MemoryManagement.md §7.3, §8.2).
 
