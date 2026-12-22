@@ -38,9 +38,15 @@ public:
 
     // newFunctionWithName returns nil for a kernel the metallib doesn't have (e.g. an op with no
     // kernel instantiated for that dtype), and building a pipeline from nil crashes. Throw instead.
+    // Work already encoded runs first, while its buffers are alive: left open, the command buffer would
+    // be committed by some later op and write into memory freed since.
     id<MTLFunction> requireFunction(NSString* name) {
         id<MTLFunction> f = [library newFunctionWithName:name];
         if (!f) {
+            if (_thread_gCommandBuffer) {
+                endCommandEncoding();
+                commitCommandBuffer();
+            }
             throw std::runtime_error(std::string("Metal kernel '") + name.UTF8String +
                                      "' not found: this op has no GPU kernel for that dtype");
         }

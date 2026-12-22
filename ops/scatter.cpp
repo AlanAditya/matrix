@@ -94,23 +94,25 @@ void matrix::scatter_backend_gpu(matrix& output) {
     size_m out_axis_stride = primit->out_axis_stride;
     size_m axis_size = primit->axis_size;
     int mode = (int)primit->mode;
-
-    // out starts as a copy of dst (blit when both are contiguous), then the scatter
-    // kernel runs after it on the same command buffer.
     if (dst.total_size == 0) return;
-    matrix::copyGPUinplace(output, dst, 0, Execution::Encode);
-    if (primit->update_count == 0) return;
 
-    id<MTLComputeCommandEncoder> commandEncoder = GlobalGPUManager.getCommandEncoder();
     int typeCode = (int)output.type;
     int idxTypeCode = (int)indices.type;
     int kernel_code = cdims > 3 ? 3 : cdims - 1;
 
-    if (!GlobalGPUManager.ScatterInit_nd[typeCode][kernel_code][idxTypeCode]) {
+    // Before anything is encoded: this throws for 64-bit values, which have no kernel.
+    if (primit->update_count && !GlobalGPUManager.ScatterInit_nd[typeCode][kernel_code][idxTypeCode]) {
         GlobalGPUManager.initScatter_nd(typeCode, kernel_code, idxTypeCode);
     }
     id<MTLComputePipelineState> pipeline = nil;
     pipeline = GlobalGPUManager.ScatterComputeState_nd[typeCode][kernel_code][idxTypeCode];
+
+    // out starts as a copy of dst (blit when both are contiguous), then the scatter
+    // kernel runs after it on the same command buffer.
+    matrix::copyGPUinplace(output, dst, 0, Execution::Encode);
+    if (primit->update_count == 0) return;
+
+    id<MTLComputeCommandEncoder> commandEncoder = GlobalGPUManager.getCommandEncoder();
     [commandEncoder setComputePipelineState:pipeline];
 
     setBufferOrBytes(commandEncoder, output, 0);

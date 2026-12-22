@@ -6437,9 +6437,10 @@ public:
             out_metal_buffer = out.metalBuffer;
         }
         if (eval_type == EvalType::COMPILE_TRACE) return;
-        if (evaluated) return; else evaluated = true;
+        if (evaluated) return;
 
-        matrix::scatter_backend_gpu(out);
+        matrix::scatter_backend_gpu(out);   // throws for 64-bit values: out isn't evaluated then
+        evaluated = true;
     }
 
     // SET: overwritten slots get no gradient from dst; ADD: dst passes straight through.
