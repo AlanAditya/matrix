@@ -6,7 +6,7 @@
 
 Only these files are required — not the rest of the project:
 
-- `matrix/matrix.h`, `matrix/Matrix.mm`, `matrix/primitives.cpp` (primitives.cpp is `#include`d by `Matrix.mm`, not compiled separately)
+- `matrix/matrix.h`, `matrix/Matrix.mm`, `matrix/primitives.cpp`, `matrix/compile_jit.cpp` (`jit_graph_gpu`, `multi_jit_graph_gpu`), `matrix/autograd.cpp` (`build_grad_graph`, `value_and_grad`, `grad`, `laplacian`) (these three are `#include`d by `Matrix.mm`, not compiled separately)
 - `Mods/GPUManager.h`, `Mods/Utils.h`, `Mods/Utils.mm` — `matrix.h` does `@import GPUManager;`, which does `@import Utils;`. **`Mods/Utils.mm` is easy to miss**: it defines `collapse_dims`/`collapse_dims_matmul`/`collapse_dims_reduce` (declared in `Utils.h`) but is never `#include`d anywhere — Xcode just compiles every `.mm` in the target. Leaving it out compiles fine and fails at *link* time.
 - `module.modulemap` — wires up the `@import GPUManager;` / `@import Utils;` clang modules
 - `ComputeShaders/*.metal` — compiled into `default.metallib` (§2); needed for GPU-path ops to dispatch, not needed to link
