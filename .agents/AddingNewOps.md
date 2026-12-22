@@ -29,7 +29,7 @@ Every new mathematical operation added to the engine is structurally split acros
 When actively writing the code for a new operation, follow this 5-step implementation pipeline to integrate it across the 3 phases mentioned above:
 
 1. **Frontend Method (Matrix Interface)**
-   Define the high-level method in `matrix.h` and implement it in `Matrix.mm` (e.g., `matrix::add`, `matrix::reshape`, `matrix::conv`). This method handles shape inference, broadcasting logic, and stride calculations.
+   Define the high-level method in `matrix.h` and implement it in `Matrix.mm` (e.g., `matrix::add`, `matrix::reshape`, `matrix::conv`), or, for a large op, with its backends in a file of its own in `matrix/ops/` that `Matrix.mm` `#include`s (e.g., `matrix/ops/take.cpp`). This method handles shape inference, broadcasting logic, and stride calculations.
 
 2. **Dimension Collapsing**
    Before creating any nodes or dispatching execution, use `collapse_dims` and contiguous checks to reduce the operation down to the simplest possible 1D or 2D iteration space. This significantly speeds up execution by maximizing memory contiguity.
