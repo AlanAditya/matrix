@@ -1100,25 +1100,22 @@ matrix matrix::transpose(array_descriptor transpose_desc) const {
 // every output must own a node of its own, else the build or the call throws. stage_io = true: the
 // graph is built on contiguous inputs, and inputs and outputs that don't fit are copied.
 
-// build_grad_graph finds a tapeless parameter by its buffer, and copying a matrix that isn't
-// refcounted deep-copies it: fn's copies (by-value arguments, braced lists) would get new
-// buffers and the parameter's gradient would silently be zeros. Refcounted, every copy shares
-// the buffer. Same as make_jit_placeholder does for its sample. The transforms take their parameters
-// by const reference and refcount the caller's own matrices, so the caller can pass them on to
-// build_grad_graph too. (A view's copies already share its memory.)
-// See .agents/MemoryManagement.md §8.5.
-static void refcount_tapeless(const matrix& param) {
-    matrix& p = const_cast<matrix&>(param);
-    if (!p.tape && p.buffer && !(p.flags & NON_OWNERSHIP_FLAG)) p.begin_refcount();
-}
-
 // The graph's input slot, under a SwapLeafPrimitive: the sample's layout (contiguous with stage_io),
 // on a handle of its own. Never the sample's own handle: overwriting a tape sample's tape leaked its
 // primitive and buffer.
 static matrix make_jit_placeholder(const matrix& sample, bool stage_io) {
-    matrix placeholder = sample.astype(sample.type, stage_io);
-    placeholder.detach();
-    placeholder.begin_refcount();   // the SwapLeaf's cache needs a counted buffer, whatever astype returned
+    matrix placeholder(sample.dims, sample.type);
+    memcpy(placeholder.shape(), sample.shape(), sample.dims * sizeof(size_m));
+    if (stage_io) placeholder.calcStrides();
+    else {
+        memcpy(placeholder.strides(), sample.strides(), sample.dims * sizeof(size_m));
+        placeholder.flags = sample.flags & ~NON_OWNERSHIP_FLAG;
+    }
+    placeholder.total_size = sample.total_size;
+    // Zeros, not the sample's values: the graph is only traced and compiled on it, never run.
+    placeholder.buffer = new uint8_t[placeholder.effectiveBufferSize() * dtype_size(sample.type)]();
+    placeholder.begin_refcount();
+    placeholder.buildMetalBuffer();
     placeholder.tape = new SwapLeafPrimitive(placeholder);
     return placeholder;
 }
@@ -1150,8 +1147,7 @@ static matrix check_and_stage_output(matrix output, bool stage_io, const std::ve
         why = "shares its node with an earlier output";
     if (!why) return output;
     if (!stage_io) throw std::invalid_argument(std::string("matrix: jit => an output ") + why + "; return a copy of it, or build with stage_io = true");
-    matrix copy = output.astype(output.type, true);
-    return copy;
+    return matrix::contiguous(output, true);
 }
 
 // A call's input, checked against the placeholder the kernels were compiled for. Another shape or
@@ -1165,7 +1161,7 @@ static matrix check_and_stage_input(const matrix& input, const matrix& placehold
     for (uint32_t d = 0; d < input.dims; d++)
         if (input.shape()[d] > 1 && input.strides()[d] != placeholder.strides()[d]) why = "the input's strides differ from the sample's";
     if (why && !stage_io) throw std::invalid_argument(std::string("matrix: jit => ") + why + "; pass a copy, or build with stage_io = true");
-    if (why) return input.astype(input.type, true);
+    if (why) return matrix::contiguous(input);
     return input;
 }
 
@@ -1331,11 +1327,14 @@ static void require_scalar_output(const matrix& value) {
 
 std::function<std::pair<matrix, std::vector<matrix>>(const std::vector<matrix>&)> matrix::value_and_grad(std::function<matrix(std::vector<matrix>)> fn) {
     return [fn](const std::vector<matrix>& params) {
-        for (auto& p : params) refcount_tapeless(p);
-        matrix value = fn(params);
+        // A node per parameter, as MLX does: passed twice, or built from another one, a parameter would
+        // otherwise share its gradient with the other's. See .agents/MemoryManagement.md §8.5.
+        std::vector<matrix> inputs;
+        inputs.reserve(params.size());
+        for (auto& p : params) inputs.push_back(copy(p));
+        matrix value = fn(inputs);
         require_scalar_output(value);
         std::vector<matrix> outputs = {value};
-        std::vector<matrix> inputs = params;   // copies share the (now refcounted) buffers
         std::vector<matrix> grads = build_grad_graph(outputs, inputs);
         return std::make_pair(value, grads);
     };
@@ -1343,10 +1342,9 @@ std::function<std::pair<matrix, std::vector<matrix>>(const std::vector<matrix>&)
 
 std::function<std::pair<matrix, matrix>(const matrix&)> matrix::value_and_grad(std::function<matrix(matrix)> fn) {
     return [fn](const matrix& params) {
-        refcount_tapeless(params);
-        matrix value = fn(params);
+        matrix input = copy(params);
+        matrix value = fn(input);
         require_scalar_output(value);
-        matrix input = params;
         matrix grads = build_grad_graph(value, input);
         return std::make_pair(value, grads);
     };
@@ -1369,15 +1367,17 @@ std::function<matrix(const matrix&)> matrix::grad(std::function<matrix(matrix)> 
 std::function<matrix(const std::vector<matrix>&)> matrix::laplacian(std::function<matrix(std::vector<matrix>)> fn, std::vector<int> argnums) {
     auto df = grad(fn);
     return [df, argnums](const std::vector<matrix>& params) {
-        std::vector<matrix> d = df(params);   // refcounts params, so d is built on their buffers
+        std::vector<matrix> inputs;   // a node per parameter for the second pass too, as in value_and_grad
+        inputs.reserve(params.size());
+        for (auto& p : params) inputs.push_back(copy(p));
+        std::vector<matrix> d = df(inputs);
         std::vector<int> axes = argnums;
         if (axes.empty()) for (int i = 0; i < (int)params.size(); i++) axes.push_back(i);
         matrix lap(0, dtype::Float);
         for (size_t k = 0; k < axes.size(); k++) {
             int i = axes[k] < 0 ? axes[k] + (int)params.size() : axes[k];   // -1 = last parameter
             if (i < 0 || i >= (int)params.size()) throw std::out_of_range("matrix: laplacian => argnum out of range");
-            matrix p = params[i];
-            matrix d2 = build_grad_graph(d[i], p);
+            matrix d2 = build_grad_graph(d[i], inputs[i]);
             lap = k == 0 ? d2 : lap + d2;
         }
         return lap;
@@ -3958,13 +3958,9 @@ void matrix::save_as_npz(std::vector<matrix> input, std::string file_path) {
         mat.eval();
 
         std::string name = "arr_" + std::to_string(i) + ".npy";
-        if (mat.flags & NON_CONTIGUOUS_FLAG) {
-            matrix packed = mat.astype(mat.type, /*make_contig=*/true);
-            packed.eval();
-            entries.emplace_back(std::move(name), build_npy_blob(packed));
-        } else {
-            entries.emplace_back(std::move(name), build_npy_blob(mat));
-        }
+        matrix packed = matrix::contiguous(mat);
+        packed.eval();
+        entries.emplace_back(std::move(name), build_npy_blob(packed));
 
         // Exact check: the .npy header can push data just under the limit over it.
         if (entries.back().second.size() > kMaxZip32) {
@@ -7098,10 +7094,10 @@ matrix matrix::dot(const matrix& b, bool transposeB, bool use_gemm) {
         }
         b_optimized = b.transpose(axes);
     }
-    b_optimized = (b_optimized.flags & NON_CONTIGUOUS_FLAG) ? b_optimized.astype(b_optimized.type, true) : b_optimized;
+    b_optimized = matrix::contiguous(b_optimized);
     // The backends index A as A[m * K + k] too, so a non-contiguous A (e.g. a transposed
     // view, which the VJP's grad_out^T @ a produces) must be packed the same way as B.
-    matrix a_optimized = (flags & NON_CONTIGUOUS_FLAG) ? this->astype(type, true) : *this;
+    matrix a_optimized = matrix::contiguous(*this);
     matrix result(std::max(a_optimized.dims, b_optimized.dims), type);
     auto primit = new DotPrimitive(a_optimized, b_optimized);
 
@@ -8693,6 +8689,30 @@ matrix matrix::astype(dtype new_type, bool make_contig) const {
     }
     output.total_size = total_size;
     output.tape = new AsTypePrimitive(*this, new_type);
+    return output;
+}
+
+matrix matrix::copy(const matrix& input) {
+    matrix output(input.dims, input.type);
+    memcpy(output.shape(), input.shape(), input.dims * sizeof(size_m));
+    memcpy(output.strides(), input.strides(), input.dims * sizeof(size_m));
+    output.total_size = input.total_size;
+    output.flags = input.flags & ~NON_OWNERSHIP_FLAG;   // a handle: assigning to it must not write into input
+    output.tape = new CopyPrimitive(input);
+    return output;
+}
+
+matrix matrix::contiguous(const matrix& input, bool always_deep_copy) {
+    matrix output(input.dims, input.type);
+    memcpy(output.shape(), input.shape(), input.dims * sizeof(size_m));
+    output.calcStrides();
+    output.total_size = input.total_size;
+    if (!always_deep_copy && std::equal(input.strides(), input.strides() + input.dims, output.strides())) {
+        matrix same = ensure_graph_ready(input);
+        same.flags &= ~NON_CONTIGUOUS_FLAG;   // a view can carry it with packed strides
+        return same;
+    }
+    output.tape = new ContiguousPrimitive(input);
     return output;
 }
 

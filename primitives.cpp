@@ -3664,6 +3664,213 @@ public:
     matrix& input_at(uint32_t i) override { return input; }
 };
 
+// matrix::copy, MLX's Copy: a new node on the input's own memory. A view like TransposePrimitive, with
+// the layout unchanged.
+class CopyPrimitive : public Primitive {
+public:
+    matrix* get_borrowed_input() override { return &input; }
+    matrix input;
+    explicit CopyPrimitive(const matrix& input) : input(ensure_graph_ready(input)) {}
+
+    void eval_cpu(matrix &out, EvalType eval_type) override {
+        input.update_from_trace();
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); }
+        if (!out.buffer) {
+            if (out.tape->out_buffer) {
+                out.buffer = out.tape->out_buffer;
+                out.metalBuffer = out.tape->out_metal_buffer;
+                out.refCount = out.tape->out_refcount;
+                out.refCount->fetch_add(1);
+            } else {
+                out.buffer = (uint8_t*)input.buffer;
+                out.metalBuffer = input.metalBuffer;
+                out.refCount = input.refCount;
+                out.refCount->fetch_add(1);
+
+                out.tape->out_buffer = (uint8_t*)out.buffer;
+                out.tape->out_metal_buffer = out.metalBuffer;
+                out.tape->out_refcount = out.refCount;
+                out.tape->out_refcount->fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (out.buffer != (uint8_t*)input.buffer) {
+            out.releaseBuffer();
+            out.buffer = (uint8_t*)input.buffer;
+            out.metalBuffer = input.metalBuffer;
+            out.refCount = input.refCount;
+            if (out.refCount) out.refCount->fetch_add(1);
+            out.tape->update_cache((uint8_t*)out.buffer, out.metalBuffer, out.refCount);
+        }
+        if (eval_type == EvalType::COMPILE_TRACE) { return; }
+        if (evaluated) {return;} else {evaluated = true;}
+    }
+    void eval_metal(matrix &out, EvalType eval_type) override {
+        input.update_from_trace();
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
+            ensure_metal_buffer(input);
+        }
+        if (!out.buffer) {
+            if (out.tape->out_buffer) {
+                out.buffer = out.tape->out_buffer;
+                out.metalBuffer = out.tape->out_metal_buffer;
+                out.refCount = out.tape->out_refcount;
+                out.refCount->fetch_add(1);
+            } else {
+                out.buffer = (uint8_t*)input.buffer;
+                out.metalBuffer = input.metalBuffer;
+                out.refCount = input.refCount;
+                out.refCount->fetch_add(1);
+
+                out.tape->out_buffer = (uint8_t*)out.buffer;
+                out.tape->out_metal_buffer = out.metalBuffer;
+                out.tape->out_refcount = out.refCount;
+                out.tape->out_refcount->fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        // View: takes the parent's wrapper, never builds its own. See .agents/MemoryManagement.md,
+        // "Transient (view) primitives".
+        if (out.metalBuffer != input.metalBuffer) {
+            out.metalBuffer = input.metalBuffer;
+            out.tape->out_metal_buffer = out.metalBuffer;
+        }
+        if (out.buffer != (uint8_t*)input.buffer) {
+            out.releaseBuffer();
+            out.buffer = (uint8_t*)input.buffer;
+            out.metalBuffer = input.metalBuffer;
+            out.refCount = input.refCount;
+            if (out.refCount) out.refCount->fetch_add(1);
+            out.tape->update_cache((uint8_t*)out.buffer, out.metalBuffer, out.refCount);
+        }
+        if (eval_type == EvalType::COMPILE_TRACE) { return; }
+        if (evaluated) {return;} else {evaluated = true;}
+    }
+
+    std::vector<matrix> vjp(matrix& grad_out) override { return { grad_out }; }
+    matrix jvp(std::vector<matrix>& tangents) override { return tangents[0]; }
+    // Same version walk as every primitive; the invariant is spelled out in SwapLeafPrimitive.
+    bool invalidate_pass(uint64_t current_pass_id) override {
+        if (this->last_visited_pass_id == current_pass_id) return !this->evaluated;
+        this->last_visited_pass_id = current_pass_id;
+
+        bool inv = false;
+        uint64_t new_version = this->version;
+        if (input.tape) {
+            if (input.tape->invalidate_pass(current_pass_id)) { inv = true; }
+            if (input.tape->version > this->version) inv = true;
+            new_version = std::max(input.tape->version, new_version);
+        }
+
+        if (inv) {
+            this->evaluated = false;
+            this->version = new_version;
+            return true;
+        }
+        return false;
+    }
+    void clear_trace_checks() override {
+        evaluated = false;
+        if (input.tape && input.tape->evaluated) { input.tape->clear_trace_checks(); }
+    }
+    matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
+    std::vector<matrix> get_inputs() override { return { input }; }
+    uint32_t num_inputs() const override { return 1; }
+    matrix& input_at(uint32_t i) override { return input; }
+};
+
+// matrix::contiguous when it has to copy: the input's elements, packed, in a buffer of its own.
+class ContiguousPrimitive : public Primitive {
+public:
+    matrix input;
+    explicit ContiguousPrimitive(const matrix& input) : input(ensure_graph_ready(input)) {}
+
+    void eval_cpu(matrix &out, EvalType eval_type) override {
+        input.update_from_trace();
+        if (recurse(input, eval_type)) { input.tape->eval_cpu(input, eval_type); }
+        if (!out.buffer) {
+            if (out.tape->out_buffer) {
+                out.buffer = out.tape->out_buffer;
+                out.metalBuffer = out.tape->out_metal_buffer;
+                out.refCount = out.tape->out_refcount;
+                out.refCount->fetch_add(1);
+            } else {
+                out.buffer = new uint8_t[out.effectiveBufferSize() * dtype_size(out.type)];
+                begin_output_refcount(out);
+
+                out.tape->out_buffer = (uint8_t*)out.buffer;
+                out.tape->out_metal_buffer = out.metalBuffer;
+                out.tape->out_refcount = out.refCount;
+                out.tape->out_refcount->fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (eval_type == EvalType::COMPILE_TRACE) { return; }
+        if (evaluated) {return;} else {evaluated = true;}
+        matrix::copyCPUinplace(out, input, 0);
+    }
+    void eval_metal(matrix &out, EvalType eval_type) override {
+        input.update_from_trace();
+        if (recurse(input, eval_type)) { input.tape->eval_metal(input, eval_type); } else {
+            ensure_metal_buffer(input);
+        }
+        if (!out.buffer) {
+            if (out.tape->out_buffer) {
+                out.buffer = out.tape->out_buffer;
+                out.metalBuffer = out.tape->out_metal_buffer;
+                out.refCount = out.tape->out_refcount;
+                out.refCount->fetch_add(1);
+            } else {
+                out.buffer = new uint8_t[out.effectiveBufferSize() * dtype_size(out.type)];
+                begin_output_refcount(out);
+                if (out.total_size) out.buildMetalBuffer();   // Metal has no empty buffers
+
+                out.tape->out_buffer = (uint8_t*)out.buffer;
+                out.tape->out_metal_buffer = out.metalBuffer;
+                out.tape->out_refcount = out.refCount;
+                out.tape->out_refcount->fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        // Owning node: a graph last run on the CPU has memory but no wrapper, so build it here, during
+        // COMPILE. See .agents/MemoryManagement.md, "CPU -> Metal rerun".
+        if (out.total_size && !out_metal_buffer) {
+            out.buildMetalBuffer();
+            out_metal_buffer = out.metalBuffer;
+        }
+        if (eval_type == EvalType::COMPILE_TRACE) { return; }
+        if (evaluated) {return;} else {evaluated = true;}
+        if (out.total_size) matrix::copyGPUinplaceTypeCasted(out, input, 0, Execution::Encode);
+    }
+
+    std::vector<matrix> vjp(matrix& grad_out) override { return { grad_out }; }
+    matrix jvp(std::vector<matrix>& tangents) override { return tangents[0]; }
+    // Same version walk as every primitive; the invariant is spelled out in SwapLeafPrimitive.
+    bool invalidate_pass(uint64_t current_pass_id) override {
+        if (this->last_visited_pass_id == current_pass_id) return !this->evaluated;
+        this->last_visited_pass_id = current_pass_id;
+
+        bool inv = false;
+        uint64_t new_version = this->version;
+        if (input.tape) {
+            if (input.tape->invalidate_pass(current_pass_id)) { inv = true; }
+            if (input.tape->version > this->version) inv = true;
+            new_version = std::max(input.tape->version, new_version);
+        }
+
+        if (inv) {
+            this->evaluated = false;
+            this->version = new_version;
+            return true;
+        }
+        return false;
+    }
+    void clear_trace_checks() override {
+        evaluated = false;
+        if (input.tape && input.tape->evaluated) { input.tape->clear_trace_checks(); }
+    }
+    matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
+    std::vector<matrix> get_inputs() override { return { input }; }
+    uint32_t num_inputs() const override { return 1; }
+    matrix& input_at(uint32_t i) override { return input; }
+};
+
 class TransposePrimitive : public Primitive {
 public:
     matrix* get_borrowed_input() override { return &input; }

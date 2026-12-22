@@ -160,6 +160,8 @@ Note: `matrix::max(a, b)` / `matrix::min(a, b)` (static, two-matrix elementwise)
 | Method | Purpose |
 |---|---|
 | `astype(dtype, make_contig=false) const` | Returns a new matrix cast to `dtype` (optionally forcing contiguity). |
+| `matrix::copy(x)` | A new graph node on `x`'s own memory (MLX's `copy`): no data is copied, gradients pass straight through. |
+| `matrix::contiguous(x, always_deep_copy=false)` | `x` with packed row-major strides: `x` itself when it already has them, else a packed copy. `always_deep_copy` copies either way. Use this, not `astype(x.type, true)`, to pack a matrix. |
 | `astype(output, dtype, eval_type=AUTO, exec_device=AUTO) const` | Writes the cast result into an explicit `output`. |
 
 ## Graph Evaluation / Autodiff / JIT

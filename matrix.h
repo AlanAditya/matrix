@@ -687,6 +687,12 @@ public:
     matrix squeeze() const;
     
     matrix astype(dtype type, bool make_contig = false) const;
+    // A new graph node on the same memory: no data is copied, and gradients pass straight through. For
+    // telling apart two uses of one matrix, which build_grad_graph can't when they share a node.
+    static matrix copy(const matrix& input);
+    // input with packed row-major strides: input itself when it already has them, else a packed copy.
+    // always_deep_copy: a copy in memory of its own either way.
+    static matrix contiguous(const matrix& input, bool always_deep_copy = false);
     void astype(matrix output, dtype type, EvalType eval_type = EvalType::EVAL_AUTO, ExecutionDevice execDev = ExecutionDevice::AUTO) const;
     
     static std::pair<matrix, matrix> meshgrid(const matrix& x, const matrix& y, bool sparse = false);
@@ -997,8 +1003,8 @@ public:
     // then per point). Each variable is its own parameter: within one parameter the elements must
     // be independent (a batch), since their second derivatives are summed over its elements; x, y, z
     // packed into one [3] parameter would give Hessian row sums, not the Laplacian.
-    // value_and_grad / grad / laplacian refcount the matrices they are handed, so their copies
-    // share buffers and build_grad_graph can find them (a braced list {x, y} holds copies of x, y).
+    // value_and_grad / grad / laplacian run fn on a matrix::copy of each parameter, so each one gets its
+    // own gradient, even when the same matrix is passed twice.
     static std::function<matrix(const std::vector<matrix>&)> laplacian(std::function<matrix(std::vector<matrix>)> fn, std::vector<int> argnums = {});
     static std::vector<matrix> build_grad_graph(std::vector<matrix>& output_nodes, std::vector<matrix>& sample_input_nodes);
     // Add this inside the matrix class

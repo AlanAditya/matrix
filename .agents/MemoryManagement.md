@@ -230,7 +230,7 @@ Without step (3), a CPU-then-Metal rerun would reach the kernel with a nil outpu
 
 ## 7. Transient (view) primitives
 
-**Views:** `SlicePrimitive`, `TransposePrimitive`, `BrodcastPrimitive` (used by `broadcast_toV2`), and `ReshapePrimitive` when `!REQUIRES_NEW_BUFFER`. They declare it with `get_borrowed_input()` returning `&input`, which is also what `CompiledNodePrimitive` / `MultiInputCompilePrimitive` follow to find the owning node behind a chain of views.
+**Views:** `CopyPrimitive`, `SlicePrimitive`, `TransposePrimitive`, `BrodcastPrimitive` (used by `broadcast_toV2`), and `ReshapePrimitive` when `!REQUIRES_NEW_BUFFER`. They declare it with `get_borrowed_input()` returning `&input`, which is also what `CompiledNodePrimitive` / `MultiInputCompilePrimitive` follow to find the owning node behind a chain of views.
 
 ### 7.1 The law: a view owns nothing
 - `out.buffer = input.buffer + offset * dtype_size` (offset 0 for transpose/broadcast/reshape)
@@ -281,8 +281,8 @@ Most primitive constructors wrap their inputs with it. A **tapeless** input with
 
 ### 8.2 Compiled subgraphs: `jit_graph_gpu` → `CompiledNodePrimitive`
 The four entry points take `stage_io` (default `false`) and share helpers in `Matrix.mm`. With `stage_io = false` the JIT never copies: inputs must match the sample, and an output that can't own a node of its own throws when the JIT is built. With `stage_io = true` the graph is built on a contiguous placeholder, and those inputs and outputs are copied contiguous instead.
-- **Placeholder** (`make_jit_placeholder`): a **copy** of the sample, with its strides (contiguous with `stage_io`), that owns its allocation, under a `SwapLeafPrimitive`. The sample states the shape, dtype and strides the kernels are compiled for. Never the sample itself: overwriting a tape sample's `tape` leaked its primitive and buffer (one per JIT built). A slice sample is fine.
-- **Tail** (`check_and_stage_output`): the output must span the whole buffer of its owning node, that node must be computed by the graph, and (multi-output: it gets the earlier outputs to compare) no earlier output may own it. Zero-offset views (transpose, reshape, broadcast) are climbed past, zero-copy. The rest throw, or with `stage_io` end in a contiguous copy: the output is an input or a leaf (a head–tail collision, e.g. `x.T`) or a nested multi-output JIT's output; a slice or complex part of the node (its smaller per-call buffer overflowed); a node another output already took (`{s, s}`). Build the copy as a **new** matrix: `output = output.astype(...)` on a slice copies *into* the view (`NON_OWNERSHIP_FLAG`).
+- **Placeholder** (`make_jit_placeholder`): a zeroed matrix with the sample's layout (contiguous with `stage_io`), in memory of its own, under a `SwapLeafPrimitive`. The sample's values are never read (a function that looks at its argument's values while it is traced sees zeros): it states the shape, dtype and strides the kernels are compiled for. Never the sample itself: overwriting a tape sample's `tape` leaked its primitive and buffer (one per JIT built). A slice sample is fine.
+- **Tail** (`check_and_stage_output`): the output must span the whole buffer of its owning node, that node must be computed by the graph, and (multi-output: it gets the earlier outputs to compare) no earlier output may own it. Zero-offset views (transpose, reshape, broadcast) are climbed past, zero-copy. The rest throw, or with `stage_io` end in a contiguous copy: the output is an input or a leaf (a head–tail collision, e.g. `x.T`) or a nested multi-output JIT's output; a slice or complex part of the node (its smaller per-call buffer overflowed); a node another output already took (`{s, s}`). The copy is `matrix::contiguous(output, true)`: `always_deep_copy`, since the output can be packed already and still share its memory. Build it as a **new** matrix: `output = ...` on a slice copies *into* the view (`NON_OWNERSHIP_FLAG`).
 - **Input** (`check_and_stage_input`): another shape or dtype always throws (the kernels read a smaller input out of bounds). Other strides (size-1 dims ignored) throw too, or with `stage_io` are copied contiguous. Anything else is shared, refcounting the caller's matrix: a slice with an offset included, as long as its strides match the sample's. The graph keeps the last input until the next call, and whichever holder of it is last frees its allocation's start (§2).
 
 Each call:
@@ -306,21 +306,12 @@ These are **phased out and scheduled for removal**, and live in `legacy.mm` (dec
 - `jit_gpu`: sets its tape cache to null by hand (+1 per call, so every result's buffer leaks), never sets `total_size` on the result, and has a debug `printf` on each call.
 - `grad_gpu`: calls `shareBuffer` in the wrong direction, reaching `update_cache(nullptr, …)` → null `fetch_add` → crash on the first call.
 
-### 8.5 Autodiff: why `value_and_grad` refcounts tapeless parameters (`refcount_tapeless`)
-`value_and_grad` (and so `grad` and `laplacian`) calls `refcount_tapeless()` on every parameter before running `fn`. It looks removable. **It isn't.** Without it, gradients of plain parameters silently come back as **zeros** (no crash). The chain:
-1. `build_grad_graph` identifies a node by `get_id(m) = m.tape ? m.tape : m.buffer`. A tapeless parameter (`matrix::of(...)`) is found **by its buffer pointer**.
-2. `fn` takes `matrix` **by value**, and copying a tapeless, non-refcounted, owning matrix is a **deep copy** (§3.7): a new buffer. So `fn` builds its graph on the copy's buffer.
-3. `value_and_grad` then copies the parameter again (`matrix input = params;`) to look its gradient up, and gets another new buffer. The lookup misses, so it returns `sample_input_node.zeros()`.
-4. `ensure_graph_ready()` (§8.1) doesn't save it: it refcounts the **primitive's own copy**, after the deep copy already happened.
-
-`begin_refcount()` on the caller's matrix turns every later copy into a shallow share of the same buffer, so the graph, the lookup copy and the caller all have the same id. It's the same thing `make_jit_placeholder` does with `placeholder.begin_refcount()`.
-
-- It skips matrices with a tape (found by tape, not buffer) and `NON_OWNERSHIP_FLAG` views (their copies already share the memory).
-- It mutates the caller's `const&` matrix through a `const_cast` (it becomes refcounted). That's intentional: the caller can then pass the same matrices straight to `build_grad_graph`.
-- A parameter **with** a tape is never touched, including a stale instance (`C = A + B; D = C; D.eval();` leaves `C` with no buffer and no `refCount`, but its tape holds the cache). That's right: the tape is the source of truth and `build_grad_graph` finds `C` by tape. `begin_refcount()` handles that case too (§3.8): a stale instance syncs to the tape instead of getting a counter of its own.
-- Calling `build_grad_graph` **directly** gets none of this: its tapeless leaves must already be refcounted, or their gradient is zeros.
-
-Checked standalone by making it a no-op: `scratch_slice_vjp` went from all ok to 15 FAIL (`1D index slice(2,0)` gave `0 0 0 0` instead of `0 0 5 0`), `scratch_laplacian_fn` to 19 FAIL, `scratch_plain_leaf_grad` to 82 mismatches. Tests whose parameters were already refcounted or had a tape (`scratch_grad_overloads`, `scratch_laplacian`) still passed, which is why it's easy to think it does nothing.
+### 8.5 Autodiff: a node per parameter (`matrix::copy`)
+`build_grad_graph` identifies a matrix by `get_id(m) = m.tape ? m.tape : m.buffer` and keeps one gradient per id. So `value_and_grad` (and `grad`, `laplacian`) runs `fn` on `matrix::copy(p)` of each parameter, as MLX's `vjp` does, and looks the gradients up by those copies. `copy` is a transient node (`CopyPrimitive`): a new tape on the same memory, layout and flags unchanged.
+- Without it, `grad(f)({t, t})` gave both parameters the sum of the two gradients, and in `grad(f)({t, t * 2})` the first one also got what flows through the second (`grad_aliased`).
+- It also finds tapeless parameters. Copying a tapeless, uncounted matrix is a deep copy (§3.7), so `fn`'s by-value arguments used to get new buffers and the lookup by buffer missed: zeros, no crash. The copy has a tape, and handles share that. (This replaced `refcount_tapeless`.)
+- `CopyPrimitive` calls `ensure_graph_ready` on the caller's matrix, so a tapeless parameter is still refcounted afterwards.
+- Calling `build_grad_graph` **directly** gets none of this: its tapeless leaves must already be refcounted, or their gradient is zeros, and aliased inputs share a gradient.
 
 ---
 
