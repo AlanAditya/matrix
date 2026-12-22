@@ -45,7 +45,7 @@ What `refresh-debug.sh` does, every run:
 Open the folder in CLion. Its `CMakeLists.txt`:
 - runs `refresh-debug.sh` on every CMake configure (`-DMATRIX_REFRESH_ON_CONFIGURE=OFF` to skip), then `add_subdirectory(../debug matrix EXCLUDE_FROM_ALL)` for `libmatrix` + `default.metallib`;
 - syncs the renderer's sources into `debug/` **in place** (`copy-flat.py` for `SOPs/` (mirrored, deleting what WorldOf3D no longer has), `Mods/Camera3D.h`, `cpu_rasteriser.hpp` and `inputs/VideoFileInput.{h,mm}`; `cmake -E copy_if_different` for `Shaders.metal`/`DAGShaders.metal` → `debug/RenderShaders/`). Those copies go through `matrix-sync/copy-flat.py`, which rewrites their `../matrix/matrix.h` / `../matrix/primitives.cpp` includes to the flat `../matrix.h` / `../primitives.cpp` and only writes a file whose content changed (so a reload doesn't rebuild everything);
-- builds `render.metallib` (in `build/`) from the two render shaders, and a `renderer` static library (`renderer/renderer.{h,mm}`);
+- builds `render.metallib` (in `build/`) from the two render shaders, and a `renderer` static library from WorldOf3D's own `renderer/renderer.{h,mm}`, compiled in place (not copied), so edits there are the real file;
 - Release flags `-O3 -DNDEBUG -mcpu=native -fno-math-errno` + LTO, applied to `libmatrix` too. **CLion's default profile is Debug**: add a Release profile for the fast flags;
 - builds `libmatrix`, the renderer and every executable with `-fobjc-arc`, to match the app.
 
