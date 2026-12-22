@@ -119,6 +119,15 @@ static bool recurse(matrix& in, EvalType t) {
     return true;
 }
 
+// Unmarks every node under `m`, for a compiled graph whose run threw. clear_trace_checks() stops at a
+// node that isn't evaluated, such as the one that threw, and would leave the nodes below it marked.
+static void clear_after_throw(matrix& m, int64_t pass) {
+    if (!m.tape || m.tape->last_visited_pass_id == pass) return;
+    m.tape->last_visited_pass_id = pass;
+    m.tape->evaluated = false;
+    for (uint32_t i = 0; i < m.tape->num_inputs(); i++) clear_after_throw(m.tape->input_at(i), pass);
+}
+
 class SwapLeafPrimitive : public Primitive {
     
 public:
@@ -284,7 +293,7 @@ public:
         if (eval_type == EvalType::COMPILE_TRACE) {
             return;
         }
-        if (evaluated) {return;} else {evaluated = true;}
+        if (evaluated) return;
         
         if (input.dims == 3) {
             input.conv1d_gpu(kernel, out);
@@ -295,6 +304,7 @@ public:
         } else {
             input.conv_gpu(kernel, out);
         }
+        evaluated = true;   // last: the backend can throw
     }
 
     matrix jvp(std::vector<matrix>& tangents) override {
@@ -2057,8 +2067,9 @@ public:
         // ONLY Allocate, don't execute or mark as evaluated!
         if (eval_type == EvalType::COMPILE_TRACE) {return;}
 
-        if (evaluated) {return;} else {evaluated = true;}
+        if (evaluated) return;
         input.max(out, axis, keepdims, ExecutionDevice::METAL);
+        evaluated = true;   // last: the backend can throw
     }
     // The gradient flows only to the element(s) that were the max, split evenly between
     // ties (as in MLX). The max is recomputed with keepdims so it broadcasts back along axis.
@@ -2198,8 +2209,9 @@ public:
         // ONLY Allocate, don't execute or mark as evaluated!
         if (eval_type == EvalType::COMPILE_TRACE) {return;}
 
-        if (evaluated) {return;} else {evaluated = true;}
+        if (evaluated) return;
         input.min(out, axis, keepdims, ExecutionDevice::METAL);
+        evaluated = true;   // last: the backend can throw
     }
     // The gradient flows only to the element(s) that were the min, split evenly between
     // ties (as in MLX). The min is recomputed with keepdims so it broadcasts back along axis.
@@ -2481,9 +2493,10 @@ public:
             out_metal_buffer = out.metalBuffer;
         }
         if (eval_type == EvalType::COMPILE_TRACE) { return; }
-        if (evaluated) {return;} else { evaluated = true; }
+        if (evaluated) return;
 
         matrix::C_backend(out, ExecutionDevice::METAL);
+        evaluated = true;   // last: the backend can throw
     }
 
     // nCr is only defined on integers (inputs are truncated), so it is piecewise constant:
@@ -2915,10 +2928,10 @@ public:
         if (eval_type == EvalType::COMPILE_TRACE) {
             return;
         }
-        if (evaluated) {return;} else {evaluated = true;}
+        if (evaluated) return;
 
         input.sum(out, axis, NoRed, ExecutionDevice::METAL);
-        
+        evaluated = true;   // last: the backend can throw
     }
 
 
@@ -4161,7 +4174,7 @@ public:
             out_metal_buffer = out.metalBuffer;
         }
         if (eval_type == EvalType::COMPILE_TRACE) {return;}
-        if (evaluated) {return;} else {evaluated = true;}
+        if (evaluated) return;
 
         // outer input gives its buffer to leading node
         outer_input.shareBuffer(sample_parameter);
@@ -4183,8 +4196,10 @@ public:
             throw std::runtime_error("CompiledNodePrimitive: Head Tail Collision - cannot chop");
         }
 
-        output_graph.execute_metal();
+        // Nodes left marked by a throw would keep this call's values in the next one.
+        try { output_graph.execute_metal(); } catch (...) { clear_after_throw(output_graph, ++global_epoch); throw; }
         output_graph.clear_trace_checks();
+        evaluated = true;
     }
 
 
@@ -4395,11 +4410,7 @@ public:
         
         if (eval_type == EvalType::COMPILE_TRACE) {return;}
         
-        if (evaluated) {return;} else {
-            for (auto sib : siblings) {
-                if (sib) sib->evaluated = true;
-            }
-        }
+        if (evaluated) return;
         for (size_t i = 0; i < outer_inputs.size(); i++) {
             outer_inputs[i].shareBuffer(sample_inputs[i]);
         }
@@ -4421,8 +4432,16 @@ public:
 
         // Run every output before clearing any: clearing in between re-ran the nodes the outputs share,
         // computing them twice per call.
-        for (auto& inner_out : inner_outputs) inner_out.execute_metal();
+        // Nodes left marked by a throw would keep this call's values in the next one.
+        try {
+            for (auto& inner_out : inner_outputs) inner_out.execute_metal();
+        } catch (...) {
+            const int64_t pass = ++global_epoch;
+            for (auto& inner_out : inner_outputs) clear_after_throw(inner_out, pass);
+            throw;
+        }
         for (auto& inner_out : inner_outputs) inner_out.clear_trace_checks();
+        for (auto sib : siblings) if (sib) sib->evaluated = true;
 
     }
 
@@ -4564,8 +4583,9 @@ public:
         // ONLY Allocate, don't execute or mark as evaluated!
         if (eval_type == EvalType::COMPILE_TRACE) {return;}
 
-        if (evaluated) {return;} else {evaluated = true;}
+        if (evaluated) return;
         input.clamp(out, min_val, max_val, ExecutionDevice::METAL);
+        evaluated = true;   // last: the backend can throw
     }
 
     // Like MLX's clip (maximum with min_val, then minimum with max_val): the gradient passes
@@ -5781,9 +5801,10 @@ public:
             out_metal_buffer = out.metalBuffer;
         }
         if (eval_type == EvalType::COMPILE_TRACE) return;
-        if (evaluated) return; else evaluated = true;
+        if (evaluated) return;
 
         a.dot_gpu(b_transposed, out);
+        evaluated = true;   // last: the backend can throw
     }
 
     std::vector<matrix> vjp(matrix& grad_out) override {
@@ -5936,9 +5957,10 @@ public:
             out_metal_buffer = out.metalBuffer;
         }
         if (eval_type == EvalType::COMPILE_TRACE) return;
-        if (evaluated) return; else evaluated = true;
+        if (evaluated) return;
 
         a.gemm(b, out, ExecutionDevice::METAL);
+        evaluated = true;   // last: the backend can throw
     }
 
     std::vector<matrix> vjp(matrix& grad_out) override {
@@ -6243,9 +6265,10 @@ public:
             out_metal_buffer = out.metalBuffer;
         }
         if (eval_type == EvalType::COMPILE_TRACE) return;
-        if (evaluated) return; else evaluated = true;
+        if (evaluated) return;
 
         source.take_backend_gpu(indices, out, axis);
+        evaluated = true;   // last: the backend can throw
     }
 
     // Take is a gather, so its gradient is a scatter-add of grad_out back into source's
