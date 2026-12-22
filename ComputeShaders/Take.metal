@@ -3,39 +3,45 @@
 
 using namespace metal;
 
+// Where one index lands along the gathered axis. Negative indices wrap once (like MLX and Scatter.metal);
+// there's no bounds check after that.
+template <typename IdxT>
+inline size_m take_axis_offset(IdxT idx, size_m axis_size, size_m src_axis_stride) {
+    size_m row = size_m(idx);
+    if (idx < 0) row += axis_size;   // 32-bit wraparound: -1 + axis_size is the last row
+    return row * src_axis_stride;
+}
+
 // 1D Take
 template <typename T, typename IdxT>
-[[kernel]] void take_gg_nd1(device T* dst [[buffer(0)]], device const T* src [[buffer(1)]], device const IdxT* indices [[buffer(2)]], constant const size_m& dst_stride [[buffer(3)]], constant const size_m& eff_src_stride [[buffer(4)]], constant const size_m& eff_idx_stride [[buffer(5)]], constant const size_m& src_axis_stride [[buffer(6)]], uint index [[thread_position_in_grid]]) {
+[[kernel]] void take_gg_nd1(device T* dst [[buffer(0)]], device const T* src [[buffer(1)]], device const IdxT* indices [[buffer(2)]], constant const size_m& dst_stride [[buffer(3)]], constant const size_m& eff_src_stride [[buffer(4)]], constant const size_m& eff_idx_stride [[buffer(5)]], constant const size_m& src_axis_stride [[buffer(6)]], constant const size_m& axis_size [[buffer(7)]], uint index [[thread_position_in_grid]]) {
     size_m dst_idx = index * dst_stride;
     size_m idx_idx = index * eff_idx_stride;
-    IdxT idx_val = indices[idx_idx];
-    size_m src_idx = index * eff_src_stride + (idx_val * src_axis_stride);
+    size_m src_idx = index * eff_src_stride + take_axis_offset(indices[idx_idx], axis_size, src_axis_stride);
     dst[dst_idx] = src[src_idx];
 }
 
 // 2D Take
 template <typename T, typename IdxT>
-[[kernel]] void take_gg_nd2(device T* dst [[buffer(0)]], device const T* src [[buffer(1)]], device const IdxT* indices [[buffer(2)]], constant const size_m* dst_strides [[buffer(3)]], constant const size_m* eff_src_strides [[buffer(4)]], constant const size_m* eff_idx_strides [[buffer(5)]], constant const size_m& src_axis_stride [[buffer(6)]], uint2 index [[thread_position_in_grid]]) {
+[[kernel]] void take_gg_nd2(device T* dst [[buffer(0)]], device const T* src [[buffer(1)]], device const IdxT* indices [[buffer(2)]], constant const size_m* dst_strides [[buffer(3)]], constant const size_m* eff_src_strides [[buffer(4)]], constant const size_m* eff_idx_strides [[buffer(5)]], constant const size_m& src_axis_stride [[buffer(6)]], constant const size_m& axis_size [[buffer(7)]], uint2 index [[thread_position_in_grid]]) {
     size_m dst_idx = index.y * dst_strides[0] + index.x * dst_strides[1];
     size_m idx_idx = index.y * eff_idx_strides[0] + index.x * eff_idx_strides[1];
-    IdxT idx_val = indices[idx_idx];
-    size_m src_idx = index.y * eff_src_strides[0] + index.x * eff_src_strides[1] + (idx_val * src_axis_stride);
+    size_m src_idx = index.y * eff_src_strides[0] + index.x * eff_src_strides[1] + take_axis_offset(indices[idx_idx], axis_size, src_axis_stride);
     dst[dst_idx] = src[src_idx];
 }
 
 // 3D Take
 template <typename T, typename IdxT>
-[[kernel]] void take_gg_nd3(device T* dst [[buffer(0)]], device const T* src [[buffer(1)]], device const IdxT* indices [[buffer(2)]], constant const size_m* dst_strides [[buffer(3)]], constant const size_m* eff_src_strides [[buffer(4)]], constant const size_m* eff_idx_strides [[buffer(5)]], constant const size_m& src_axis_stride [[buffer(6)]], uint3 index [[thread_position_in_grid]]) {
+[[kernel]] void take_gg_nd3(device T* dst [[buffer(0)]], device const T* src [[buffer(1)]], device const IdxT* indices [[buffer(2)]], constant const size_m* dst_strides [[buffer(3)]], constant const size_m* eff_src_strides [[buffer(4)]], constant const size_m* eff_idx_strides [[buffer(5)]], constant const size_m& src_axis_stride [[buffer(6)]], constant const size_m& axis_size [[buffer(7)]], uint3 index [[thread_position_in_grid]]) {
     size_m dst_idx = index.z * dst_strides[0] + index.y * dst_strides[1] + index.x * dst_strides[2];
     size_m idx_idx = index.z * eff_idx_strides[0] + index.y * eff_idx_strides[1] + index.x * eff_idx_strides[2];
-    IdxT idx_val = indices[idx_idx];
-    size_m src_idx = index.z * eff_src_strides[0] + index.y * eff_src_strides[1] + index.x * eff_src_strides[2] + (idx_val * src_axis_stride);
+    size_m src_idx = index.z * eff_src_strides[0] + index.y * eff_src_strides[1] + index.x * eff_src_strides[2] + take_axis_offset(indices[idx_idx], axis_size, src_axis_stride);
     dst[dst_idx] = src[src_idx];
 }
 
 // ND Take
 template <typename T, typename IdxT>
-[[kernel]] void take_gg(device T* dst [[buffer(0)]], device const T* src [[buffer(1)]], device const IdxT* indices [[buffer(2)]], constant const size_m* dst_strides [[buffer(3)]], constant const size_m* eff_src_strides [[buffer(4)]], constant const size_m* eff_idx_strides [[buffer(5)]], constant const size_m& src_axis_stride [[buffer(6)]], constant const size_m* out_shape [[buffer(7)]], constant const int& ndim [[buffer(8)]], uint3 index [[thread_position_in_grid]]) {
+[[kernel]] void take_gg(device T* dst [[buffer(0)]], device const T* src [[buffer(1)]], device const IdxT* indices [[buffer(2)]], constant const size_m* dst_strides [[buffer(3)]], constant const size_m* eff_src_strides [[buffer(4)]], constant const size_m* eff_idx_strides [[buffer(5)]], constant const size_m& src_axis_stride [[buffer(6)]], constant const size_m& axis_size [[buffer(7)]], constant const size_m* out_shape [[buffer(8)]], constant const int& ndim [[buffer(9)]], uint3 index [[thread_position_in_grid]]) {
     size_m dst_idx = index.x * dst_strides[ndim-1] + index.y * dst_strides[ndim-2];
     size_m idx_idx = index.x * eff_idx_strides[ndim-1] + index.y * eff_idx_strides[ndim-2];
     size_m src_idx = index.x * eff_src_strides[ndim-1] + index.y * eff_src_strides[ndim-2];
@@ -49,8 +55,7 @@ template <typename T, typename IdxT>
         remA /= out_shape[i];
     }
 
-    IdxT idx_val = indices[idx_idx];
-    src_idx += (idx_val * src_axis_stride);
+    src_idx += take_axis_offset(indices[idx_idx], axis_size, src_axis_stride);
 
     dst[dst_idx] = src[src_idx];
 }

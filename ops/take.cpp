@@ -59,6 +59,7 @@ void matrix::take_backend_gpu(const matrix& index, matrix& output, int axis) con
     setBufferOrBytes(commandEncoder, output, 0); // dst
     setBufferOrBytes(commandEncoder, *this, 1); // src
     setBufferOrBytes(commandEncoder, index, 2); // indices
+    [commandEncoder setBytes:&shape()[axis] length:sizeof(size_m) atIndex:7]; // wraps negative indices
 
     auto _dispatchExecutionSize = MTLSizeMake(1, 1, 1);
 
@@ -100,9 +101,9 @@ void matrix::take_backend_gpu(const matrix& index, matrix& output, int axis) con
         size_m src_axis_stride = strides()[axis];
         [commandEncoder setBytes:&src_axis_stride length:sizeof(size_m) atIndex:6];
         
-        [commandEncoder setBytes:output.shape() length:cdims * sizeof(size_m) atIndex:7];
+        [commandEncoder setBytes:output.shape() length:cdims * sizeof(size_m) atIndex:8];
         int ndim = cdims;
-        [commandEncoder setBytes:&ndim length:sizeof(int) atIndex:8];
+        [commandEncoder setBytes:&ndim length:sizeof(int) atIndex:9];
         
         size_m total_threads = output.total_size;
         size_m threads_y = output.shape()[cdims-2];
@@ -122,6 +123,7 @@ void matrix::take_backend_gpu(const matrix& index, matrix& output, int axis) con
 // position o and index position i, written to the output in order. The copy is chosen once per
 // call, not per row: a fixed-size memcpy (plain loads and stores once inlined) for the common small
 // rows, a runtime memcpy for the rest. Returns false, having copied nothing, for any other layout.
+// Negative indices wrap once, as in MLX and scatter; there's no bounds check after that.
 static bool take_rows_cpu(const matrix& src, const matrix& index, matrix& output, int axis) {
     if (!packed_from(src, axis + 1) || !packed_from(index, 0) || !packed_from(output, 0)) return false;
 
@@ -130,6 +132,7 @@ static bool take_rows_cpu(const matrix& src, const matrix& index, matrix& output
     const size_t axis_bytes = (size_t)src.strides()[axis] * elem;
     const size_t rows_per_outer = index.total_size;
     const size_t outer_total = src.accumul(0, axis);
+    const long long axis_size = src.shape()[axis];
     const size_m* shape = src.shape();
     const size_m* strides = src.strides();
     const uint8_t* s = (const uint8_t*)src.buffer;
@@ -142,12 +145,17 @@ static bool take_rows_cpu(const matrix& src, const matrix& index, matrix& output
         auto run = [&](auto copy_row) {
             const auto* ix = idx;
             const size_t n = rows_per_outer, rb = row_bytes, ab = axis_bytes;
+            const long long axis_n = axis_size;
             uint8_t* out = d;
             size_m coord[MAX_TENSOR_DIMS] = {};
             size_t outer_off = 0;
             for (size_t o = 0; o < outer_total; o++) {
                 const uint8_t* base = s + outer_off;
-                for (size_t i = 0; i < n; i++, out += rb) copy_row(out, base + (size_t)ix[i] * ab);
+                for (size_t i = 0; i < n; i++, out += rb) {
+                    long long row = ix[i];
+                    if (row < 0) row += axis_n;
+                    copy_row(out, base + (size_t)row * ab);
+                }
                 for (int a = axis - 1; a >= 0; a--) {
                     if (++coord[a] < shape[a]) { outer_off += (size_t)strides[a] * elem; break; }
                     coord[a] = 0;
@@ -184,6 +192,7 @@ void matrix::take_backend_cpu(const matrix& index, matrix& output, int axis) con
     size_m eff_idx_strides[MAX_TENSOR_DIMS];
     take_effective_strides(*this, index, axis, cdims, eff_src_strides, eff_idx_strides);
     const size_t src_axis_stride = strides()[axis];
+    const long long axis_n = shape()[axis];
     const size_m* out_shape = output.shape();
     const size_m* out_strides = output.strides();
 
@@ -196,8 +205,10 @@ void matrix::take_backend_cpu(const matrix& index, matrix& output, int axis) con
             // offset along every other axis.
             // By value: the element stores may alias anything (dispatch_size's carriers), so anything
             // read through a reference would be reloaded after every store.
-            auto gather = [dst, src, idx, src_axis_stride](size_t dst_off, size_t src_off, size_t idx_off) {
-                dst[dst_off] = src[src_off + (size_t)idx[idx_off] * src_axis_stride];
+            auto gather = [dst, src, idx, src_axis_stride, axis_n](size_t dst_off, size_t src_off, size_t idx_off) {
+                long long row = idx[idx_off];
+                if (row < 0) row += axis_n;
+                dst[dst_off] = src[src_off + (size_t)row * src_axis_stride];
             };
             // The last two output axes, from a base offset in dst / src / idx.
             auto inner_2d = [&](size_t d, size_t s, size_t x, uint32_t a) {
