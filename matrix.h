@@ -403,7 +403,9 @@ public:
     
     void calcStrides();
     
-    size_t accumul(uint32_t start, uint32_t end) const;
+    // Product of shape[start, end). The first takes any shape, e.g. a collapsed one; the second is this matrix's own.
+    static size_t accumul(const size_m* shape, uint32_t start, uint32_t end);
+    size_t accumul(uint32_t start, uint32_t end) const { return accumul(shape(), start, end); }
     size_t effectiveBufferSize() const;
     
     static matrix withShape(std::initializer_list<size_m> shape, dtype type) {

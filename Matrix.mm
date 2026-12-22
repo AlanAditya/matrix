@@ -952,11 +952,10 @@ void matrix::calcStrides() {
     }
 }
 
-size_t matrix::accumul(uint32_t start, uint32_t end) const {
-    const size_m *shape_arr = shape();
+size_t matrix::accumul(const size_m* shape, uint32_t start, uint32_t end) {
     size_t acc = 1;
     for (uint32_t i = start; i < end; i++) {
-        acc *= shape_arr[i];
+        acc *= shape[i];
     }
     return acc;
 }
@@ -7704,48 +7703,63 @@ void matrix::add_cpu_brodcasted(matrix& other, matrix &result, EvalType evalType
     other.update_from_trace();
     
     
-    if (result.dims == 0) {
-        // scalar - scalar, no broadcasting needed
-        auto scalar_add = [&](auto *out_data) {
-            using T = std::decay_t<decltype(*out_data)>;
-            out_data[0] = static_cast<T*>(buffer)[0] + static_cast<T*>(other.buffer)[0];
-        };
-        dispatch_any_type(type, result.buffer, scalar_add);
-        return;
-    }
-    
     // EXECUTION PATH : FOR EVAL_CPU AND EXEC_TRACE_CPU
     if (result.dims != fmax(dims, other.dims)) {
         throw std::invalid_argument("Incompatible dims of the result mat");
     }
-    int cdims = ((AdditionPrimitive *)result.tape)->collapsed_dims_3.out_dims;
-    size_m* strideA = ((AdditionPrimitive *)result.tape)->collapsed_dims_3.stridesA;
-    size_m* strideB = ((AdditionPrimitive *)result.tape)->collapsed_dims_3.stridesB;
-    size_m* strideR = ((AdditionPrimitive *)result.tape)->collapsed_dims_3.stridesC;
 
-    auto broadcasted_add = [&](auto *out_data) {
+    dispatch_any_type(type, result.buffer, [&](auto *out_data) {
+        const CollapsedDims_3 res = static_cast<AdditionPrimitive*>(result.tape)->collapsed_dims_3;   // a copy: writes to out_data can't alias it. stridesA = this, B = other, C = result
+        const uint32_t cdims = res.out_dims;
         using T = std::decay_t<decltype(*out_data)>;
-        for (int gid = 0; gid < result.total_size; gid++) {
-            // globalIndex for A and B
-            size_t GindexA = 0;
-            size_t GindexB = 0;
-            
-            // axis Index for Result like temp storage for i, j, k, l ... along each
-            // axis for result
-            size_t indexR = 0;
-            
-            int rem = gid;
-            for (int i = 0; i < cdims; i++) {
-                indexR = rem / strideR[i];
-                GindexA += indexR * strideA[i];
-                GindexB += indexR * strideB[i];
-                rem %= strideR[i];
+        const T* a_data = static_cast<const T*>(buffer);
+        const T* b_data = static_cast<const T*>(other.buffer);
+        if (cdims == 0) {
+            out_data[0] = a_data[0] + b_data[0];
+        } else if (cdims == 1) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                out_data[i * res.stridesC[0]] = a_data[i * res.stridesA[0]] + b_data[i * res.stridesB[0]];
             }
-            
-            out_data[gid] = static_cast<T *>(buffer)[GindexA] + static_cast<T *>(other.buffer)[GindexB];
+        } else if (cdims == 2) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                for (size_t j = 0; j < res.shape[1]; j++) {
+                    out_data[i * res.stridesC[0] + j * res.stridesC[1]] = a_data[i * res.stridesA[0] + j * res.stridesA[1]] + b_data[i * res.stridesB[0] + j * res.stridesB[1]];
+                }
+            }
+        } else if (cdims == 3) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                for (size_t j = 0; j < res.shape[1]; j++) {
+                    for (size_t k = 0; k < res.shape[2]; k++) {
+                        out_data[i * res.stridesC[0] + j * res.stridesC[1] + k * res.stridesC[2]] = a_data[i * res.stridesA[0] + j * res.stridesA[1] + k * res.stridesA[2]] + b_data[i * res.stridesB[0] + j * res.stridesB[1] + k * res.stridesB[2]];
+                    }
+                }
+            }
+        } else {
+            // The last three dims are plain loops; the dims outside them are unravelled once per block.
+            const uint32_t d0 = cdims - 3, d1 = cdims - 2, d2 = cdims - 1;
+            const size_t blocks = accumul(res.shape, 0, d0);
+            for (size_t block = 0; block < blocks; block++) {
+                size_t rem = block, a_block = 0, b_block = 0, out_block = 0;
+                for (int d = (int)d0 - 1; d >= 0; d--) {
+                    const size_t idx = rem % res.shape[d];
+                    rem /= res.shape[d];
+                    a_block += idx * res.stridesA[d];
+                    b_block += idx * res.stridesB[d];
+                    out_block += idx * res.stridesC[d];
+                }
+                for (size_t i = 0; i < res.shape[d0]; i++) {
+                    for (size_t j = 0; j < res.shape[d1]; j++) {
+                        const T* a_row = a_data + a_block + i * res.stridesA[d0] + j * res.stridesA[d1];
+                        const T* b_row = b_data + b_block + i * res.stridesB[d0] + j * res.stridesB[d1];
+                        T* out_row = out_data + out_block + i * res.stridesC[d0] + j * res.stridesC[d1];
+                        for (size_t k = 0; k < res.shape[d2]; k++) {
+                            out_row[k * res.stridesC[d2]] = a_row[k * res.stridesA[d2]] + b_row[k * res.stridesB[d2]];
+                        }
+                    }
+                }
+            }
         }
-    };
-    dispatch_any_type(type, result.buffer, broadcasted_add);
+    });
 }
 
 
@@ -7776,45 +7790,59 @@ void matrix::multiply_cpu_brodcasted(matrix &other, matrix &result, EvalType eva
     if (result.dims != fmax(dims, other.dims)) {
         throw std::invalid_argument("Incompatible dims of the result mat");
     }
-    if (result.dims == 0) {
-        // scalar - scalar, no broadcasting needed
-        auto scalar_mul = [&](auto *out_data) {
-            using T = std::decay_t<decltype(*out_data)>;
-            out_data[0] = static_cast<T*>(buffer)[0]
-                        * static_cast<T*>(other.buffer)[0];
-        };
-        dispatch_any_type(type, result.buffer, scalar_mul);
-        return;
-    }
-    
-    int cdims = ((MultiplicationPrimitive *)result.tape)->collapsed_dims_3.out_dims;
-    size_m* strideA = ((MultiplicationPrimitive *)result.tape)->collapsed_dims_3.stridesA;
-    size_m* strideB = ((MultiplicationPrimitive *)result.tape)->collapsed_dims_3.stridesB;
-    size_m* strideR = ((MultiplicationPrimitive *)result.tape)->collapsed_dims_3.stridesC;
 
-    auto broadcasted_mul = [&](auto *out_data) {
+    dispatch_any_type(type, result.buffer, [&](auto *out_data) {
+        const CollapsedDims_3 res = static_cast<MultiplicationPrimitive*>(result.tape)->collapsed_dims_3;   // a copy: writes to out_data can't alias it. stridesA = this, B = other, C = result
+        const uint32_t cdims = res.out_dims;
         using T = std::decay_t<decltype(*out_data)>;
-        for (int gid = 0; gid < result.total_size; gid++) {
-            // globalIndex for A and B
-            size_t GindexA = 0;
-            size_t GindexB = 0;
-            
-            // axis Index for Result like temp storage for i, j, k, l ... along each
-            // axis for result
-            size_t indexR = 0;
-            
-            int rem = gid;
-            for (int i = 0; i < cdims; i++) {
-                indexR = rem / strideR[i];
-                GindexA += indexR * strideA[i];
-                GindexB += indexR * strideB[i];
-                rem %= strideR[i];
+        const T* a_data = static_cast<const T*>(buffer);
+        const T* b_data = static_cast<const T*>(other.buffer);
+        if (cdims == 0) {
+            out_data[0] = a_data[0] * b_data[0];
+        } else if (cdims == 1) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                out_data[i * res.stridesC[0]] = a_data[i * res.stridesA[0]] * b_data[i * res.stridesB[0]];
             }
-            
-            out_data[gid] = static_cast<T *>(buffer)[GindexA] * static_cast<T *>(other.buffer)[GindexB];
+        } else if (cdims == 2) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                for (size_t j = 0; j < res.shape[1]; j++) {
+                    out_data[i * res.stridesC[0] + j * res.stridesC[1]] = a_data[i * res.stridesA[0] + j * res.stridesA[1]] * b_data[i * res.stridesB[0] + j * res.stridesB[1]];
+                }
+            }
+        } else if (cdims == 3) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                for (size_t j = 0; j < res.shape[1]; j++) {
+                    for (size_t k = 0; k < res.shape[2]; k++) {
+                        out_data[i * res.stridesC[0] + j * res.stridesC[1] + k * res.stridesC[2]] = a_data[i * res.stridesA[0] + j * res.stridesA[1] + k * res.stridesA[2]] * b_data[i * res.stridesB[0] + j * res.stridesB[1] + k * res.stridesB[2]];
+                    }
+                }
+            }
+        } else {
+            // The last three dims are plain loops; the dims outside them are unravelled once per block.
+            const uint32_t d0 = cdims - 3, d1 = cdims - 2, d2 = cdims - 1;
+            const size_t blocks = accumul(res.shape, 0, d0);
+            for (size_t block = 0; block < blocks; block++) {
+                size_t rem = block, a_block = 0, b_block = 0, out_block = 0;
+                for (int d = (int)d0 - 1; d >= 0; d--) {
+                    const size_t idx = rem % res.shape[d];
+                    rem /= res.shape[d];
+                    a_block += idx * res.stridesA[d];
+                    b_block += idx * res.stridesB[d];
+                    out_block += idx * res.stridesC[d];
+                }
+                for (size_t i = 0; i < res.shape[d0]; i++) {
+                    for (size_t j = 0; j < res.shape[d1]; j++) {
+                        const T* a_row = a_data + a_block + i * res.stridesA[d0] + j * res.stridesA[d1];
+                        const T* b_row = b_data + b_block + i * res.stridesB[d0] + j * res.stridesB[d1];
+                        T* out_row = out_data + out_block + i * res.stridesC[d0] + j * res.stridesC[d1];
+                        for (size_t k = 0; k < res.shape[d2]; k++) {
+                            out_row[k * res.stridesC[d2]] = a_row[k * res.stridesA[d2]] * b_row[k * res.stridesB[d2]];
+                        }
+                    }
+                }
+            }
         }
-    };
-    dispatch_any_type(type, result.buffer, broadcasted_mul);
+    });
 }
 void matrix::subtract_cpu_brodcasted( matrix &other, matrix &result, EvalType evalType)  {
     if (evalType == EvalType::EVAL_AUTO) {
@@ -7841,46 +7869,59 @@ void matrix::subtract_cpu_brodcasted( matrix &other, matrix &result, EvalType ev
     if (result.dims != fmax(dims, other.dims)) {
         throw std::invalid_argument("Incompatible dims of the result mat");
     }
-    // Before the stride extraction and loop:
-    if (result.dims == 0) {
-        // scalar - scalar, no broadcasting needed
-        auto scalar_sub = [&](auto *out_data) {
-            using T = std::decay_t<decltype(*out_data)>;
-            out_data[0] = static_cast<T*>(buffer)[0]
-                        - static_cast<T*>(other.buffer)[0];
-        };
-        dispatch_any_type(type, result.buffer, scalar_sub);
-        return;
-    }
-    
-    int cdims = ((SubtractionPrimitive *)result.tape)->collapsed_dims_3.out_dims;
-    size_m* strideA = ((SubtractionPrimitive *)result.tape)->collapsed_dims_3.stridesA;
-    size_m* strideB = ((SubtractionPrimitive *)result.tape)->collapsed_dims_3.stridesB;
-    size_m* strideR = ((SubtractionPrimitive *)result.tape)->collapsed_dims_3.stridesC;
 
-    auto broadcasted_sub = [&](auto *out_data) {
+    dispatch_any_type(type, result.buffer, [&](auto *out_data) {
+        const CollapsedDims_3 res = static_cast<SubtractionPrimitive*>(result.tape)->collapsed_dims_3;   // a copy: writes to out_data can't alias it. stridesA = this, B = other, C = result
+        const uint32_t cdims = res.out_dims;
         using T = std::decay_t<decltype(*out_data)>;
-        for (int gid = 0; gid < result.total_size; gid++) {
-            // globalIndex for A and B
-            size_t GindexA = 0;
-            size_t GindexB = 0;
-            
-            // axis Index for Result like temp storage for i, j, k, l ... along each
-            // axis for result
-            size_t indexR = 0;
-            
-            int rem = gid;
-            for (int i = 0; i < cdims; i++) {
-                indexR = rem / strideR[i];
-                GindexA += indexR * strideA[i];
-                GindexB += indexR * strideB[i];
-                rem %= strideR[i];
+        const T* a_data = static_cast<const T*>(buffer);
+        const T* b_data = static_cast<const T*>(other.buffer);
+        if (cdims == 0) {
+            out_data[0] = a_data[0] - b_data[0];
+        } else if (cdims == 1) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                out_data[i * res.stridesC[0]] = a_data[i * res.stridesA[0]] - b_data[i * res.stridesB[0]];
             }
-            
-            out_data[gid] = static_cast<T *>(buffer)[GindexA] - static_cast<T *>(other.buffer)[GindexB];
+        } else if (cdims == 2) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                for (size_t j = 0; j < res.shape[1]; j++) {
+                    out_data[i * res.stridesC[0] + j * res.stridesC[1]] = a_data[i * res.stridesA[0] + j * res.stridesA[1]] - b_data[i * res.stridesB[0] + j * res.stridesB[1]];
+                }
+            }
+        } else if (cdims == 3) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                for (size_t j = 0; j < res.shape[1]; j++) {
+                    for (size_t k = 0; k < res.shape[2]; k++) {
+                        out_data[i * res.stridesC[0] + j * res.stridesC[1] + k * res.stridesC[2]] = a_data[i * res.stridesA[0] + j * res.stridesA[1] + k * res.stridesA[2]] - b_data[i * res.stridesB[0] + j * res.stridesB[1] + k * res.stridesB[2]];
+                    }
+                }
+            }
+        } else {
+            // The last three dims are plain loops; the dims outside them are unravelled once per block.
+            const uint32_t d0 = cdims - 3, d1 = cdims - 2, d2 = cdims - 1;
+            const size_t blocks = accumul(res.shape, 0, d0);
+            for (size_t block = 0; block < blocks; block++) {
+                size_t rem = block, a_block = 0, b_block = 0, out_block = 0;
+                for (int d = (int)d0 - 1; d >= 0; d--) {
+                    const size_t idx = rem % res.shape[d];
+                    rem /= res.shape[d];
+                    a_block += idx * res.stridesA[d];
+                    b_block += idx * res.stridesB[d];
+                    out_block += idx * res.stridesC[d];
+                }
+                for (size_t i = 0; i < res.shape[d0]; i++) {
+                    for (size_t j = 0; j < res.shape[d1]; j++) {
+                        const T* a_row = a_data + a_block + i * res.stridesA[d0] + j * res.stridesA[d1];
+                        const T* b_row = b_data + b_block + i * res.stridesB[d0] + j * res.stridesB[d1];
+                        T* out_row = out_data + out_block + i * res.stridesC[d0] + j * res.stridesC[d1];
+                        for (size_t k = 0; k < res.shape[d2]; k++) {
+                            out_row[k * res.stridesC[d2]] = a_row[k * res.stridesA[d2]] - b_row[k * res.stridesB[d2]];
+                        }
+                    }
+                }
+            }
         }
-    };
-    dispatch_any_type(type, result.buffer, broadcasted_sub);
+    });
 }
 void matrix::divide_cpu_brodcasted( matrix &other, matrix &result, EvalType evalType)  {
     if (evalType == EvalType::EVAL_AUTO) {
@@ -7905,49 +7946,64 @@ void matrix::divide_cpu_brodcasted( matrix &other, matrix &result, EvalType eval
     update_from_trace();
     other.update_from_trace();
     
-    if (result.dims == 0) {
-        // scalar - scalar, no broadcasting needed
-        auto scalar_div = [&](auto *out_data) {
-            using T = std::decay_t<decltype(*out_data)>;
-            out_data[0] = static_cast<T*>(buffer)[0] / static_cast<T*>(other.buffer)[0];
-        };
-        dispatch_any_type(type, result.buffer, scalar_div);
-        return;
-    }
-    
     // EXECUTION PATH : FOR EVAL_CPU AND EXEC_TRACE_CPU
     if (result.dims != fmax(dims, other.dims)) {
         throw std::invalid_argument("Incompatible dims of the result mat");
     }
     
-    int cdims = ((DivisionPrimitive *)result.tape)->collapsed_dims_3.out_dims;
-    size_m* strideA = ((DivisionPrimitive *)result.tape)->collapsed_dims_3.stridesA;
-    size_m* strideB = ((DivisionPrimitive *)result.tape)->collapsed_dims_3.stridesB;
-    size_m* strideR = ((DivisionPrimitive *)result.tape)->collapsed_dims_3.stridesC;
 
-    auto broadcasted_div = [&](auto *out_data) {
+    dispatch_any_type(type, result.buffer, [&](auto *out_data) {
+        const CollapsedDims_3 res = static_cast<DivisionPrimitive*>(result.tape)->collapsed_dims_3;   // a copy: writes to out_data can't alias it. stridesA = this, B = other, C = result
+        const uint32_t cdims = res.out_dims;
         using T = std::decay_t<decltype(*out_data)>;
-        for (int gid = 0; gid < result.total_size; gid++) {
-            // globalIndex for A and B
-            size_t GindexA = 0;
-            size_t GindexB = 0;
-            
-            // axis Index for Result like temp storage for i, j, k, l ... along each
-            // axis for result
-            size_t indexR = 0;
-            
-            int rem = gid;
-            for (int i = 0; i < cdims; i++) {
-                indexR = rem / strideR[i];
-                GindexA += indexR * strideA[i];
-                GindexB += indexR * strideB[i];
-                rem %= strideR[i];
+        const T* a_data = static_cast<const T*>(buffer);
+        const T* b_data = static_cast<const T*>(other.buffer);
+        if (cdims == 0) {
+            out_data[0] = a_data[0] / b_data[0];
+        } else if (cdims == 1) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                out_data[i * res.stridesC[0]] = a_data[i * res.stridesA[0]] / b_data[i * res.stridesB[0]];
             }
-            
-            out_data[gid] = static_cast<T *>(buffer)[GindexA] / static_cast<T *>(other.buffer)[GindexB];
+        } else if (cdims == 2) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                for (size_t j = 0; j < res.shape[1]; j++) {
+                    out_data[i * res.stridesC[0] + j * res.stridesC[1]] = a_data[i * res.stridesA[0] + j * res.stridesA[1]] / b_data[i * res.stridesB[0] + j * res.stridesB[1]];
+                }
+            }
+        } else if (cdims == 3) {
+            for (size_t i = 0; i < res.shape[0]; i++) {
+                for (size_t j = 0; j < res.shape[1]; j++) {
+                    for (size_t k = 0; k < res.shape[2]; k++) {
+                        out_data[i * res.stridesC[0] + j * res.stridesC[1] + k * res.stridesC[2]] = a_data[i * res.stridesA[0] + j * res.stridesA[1] + k * res.stridesA[2]] / b_data[i * res.stridesB[0] + j * res.stridesB[1] + k * res.stridesB[2]];
+                    }
+                }
+            }
+        } else {
+            // The last three dims are plain loops; the dims outside them are unravelled once per block.
+            const uint32_t d0 = cdims - 3, d1 = cdims - 2, d2 = cdims - 1;
+            const size_t blocks = accumul(res.shape, 0, d0);
+            for (size_t block = 0; block < blocks; block++) {
+                size_t rem = block, a_block = 0, b_block = 0, out_block = 0;
+                for (int d = (int)d0 - 1; d >= 0; d--) {
+                    const size_t idx = rem % res.shape[d];
+                    rem /= res.shape[d];
+                    a_block += idx * res.stridesA[d];
+                    b_block += idx * res.stridesB[d];
+                    out_block += idx * res.stridesC[d];
+                }
+                for (size_t i = 0; i < res.shape[d0]; i++) {
+                    for (size_t j = 0; j < res.shape[d1]; j++) {
+                        const T* a_row = a_data + a_block + i * res.stridesA[d0] + j * res.stridesA[d1];
+                        const T* b_row = b_data + b_block + i * res.stridesB[d0] + j * res.stridesB[d1];
+                        T* out_row = out_data + out_block + i * res.stridesC[d0] + j * res.stridesC[d1];
+                        for (size_t k = 0; k < res.shape[d2]; k++) {
+                            out_row[k * res.stridesC[d2]] = a_row[k * res.stridesA[d2]] / b_row[k * res.stridesB[d2]];
+                        }
+                    }
+                }
+            }
         }
-    };
-    dispatch_any_type(type, result.buffer, broadcasted_div);
+    });
 }
 
 void matrix::add_gpu_brodcasted(matrix &other, matrix &result, EvalType evalType)  {
