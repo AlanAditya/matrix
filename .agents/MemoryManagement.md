@@ -313,6 +313,12 @@ These are **phased out and scheduled for removal**, and live in `legacy.mm` (dec
 - `CopyPrimitive` calls `ensure_graph_ready` on the caller's matrix, so a tapeless parameter is still refcounted afterwards.
 - Calling `build_grad_graph` **directly** gets none of this: its tapeless leaves must already be refcounted, or their gradient is zeros, and aliased inputs share a gradient.
 
+### 8.6 Gradients through a compiled call
+Both primitives keep the function they were traced from (`func`, shared by every call of one jit). Their `vjp` runs it again on the call's real inputs and differentiates that plain graph with `build_grad_graph`, seeded with the output's gradient (`output_grads`). So the gradient is uncompiled and computes the forward pass again; `jit(grad(f))` is still the fast order. The result is ordinary nodes, so second derivatives and an outer jit work.
+- The compiled `output_graph` can't be differentiated in place: its nodes write into the last call's buffers.
+- Each input goes in as a `matrix::copy`, a node with an id of its own (§8.5). On the inputs themselves, `fn(x, x)` and `fn(x, g(x))` counted the shared part twice (`grad_through_multi_aliased`).
+- `func` runs after the jit was built, so what it captures by reference must still be alive. Matrices it captures get no gradient, only its arguments.
+
 ---
 
 ## 9. Bugs these rules came from

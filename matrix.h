@@ -983,6 +983,8 @@ public:
     static std::function<matrix(matrix&)> jit_gpu(std::function<matrix(matrix&)> func, matrix& sample);
     static std::function<matrix(matrix)> grad_gpu(std::function<matrix(matrix)> func, matrix sample);
     static matrix build_grad_graph(matrix& output_node, matrix& sample_input_node);
+    // A gradient through a compiled call runs func again, uncompiled, so what func captures by reference must
+    // outlive the compiled function. Only func's arguments get a gradient, not the matrices it captures.
     static std::function<matrix(const matrix&)> jit_graph_gpu(std::function<matrix(matrix)> func, const matrix& sample, bool stage_io = false);
     
     static std::function<std::vector<matrix>(const std::vector<matrix>&)> multi_jit_graph_gpu(std::function<std::vector<matrix>(std::vector<matrix>)> func, const std::vector<matrix>& sample_inputs, bool stage_io = false);
@@ -1006,7 +1008,8 @@ public:
     // value_and_grad / grad / laplacian run fn on a matrix::copy of each parameter, so each one gets its
     // own gradient, even when the same matrix is passed twice.
     static std::function<matrix(const std::vector<matrix>&)> laplacian(std::function<matrix(std::vector<matrix>)> fn, std::vector<int> argnums = {});
-    static std::vector<matrix> build_grad_graph(std::vector<matrix>& output_nodes, std::vector<matrix>& sample_input_nodes);
+    // output_grads: the gradient each output starts from; ones when empty.
+    static std::vector<matrix> build_grad_graph(std::vector<matrix>& output_nodes, std::vector<matrix>& sample_input_nodes, const std::vector<matrix>& output_grads = {});
     // Add this inside the matrix class
     // Two 2D float / half / bfloat matrices of one dtype go through gemm (GemmPrimitive) unless use_gemm is false;
     // batched and other dtypes take the DotPrimitive path.

@@ -1178,13 +1178,14 @@ std::function<std::vector<matrix>(const std::vector<matrix>&)> matrix::multi_jit
     std::vector<matrix> placeholders;
     for (const auto& sample : sample_inputs) placeholders.push_back(make_jit_placeholder(sample, stage_io));
 
-    std::vector<matrix> traced = func(placeholders);
+    auto fn = std::make_shared<std::function<std::vector<matrix>(std::vector<matrix>)>>(std::move(func));
+    std::vector<matrix> traced = (*fn)(placeholders);
     std::vector<matrix> inner_outputs;
     for (auto& o : traced) inner_outputs.push_back(check_and_stage_output(o, stage_io, inner_outputs));
     for (auto& i : inner_outputs) i.compile_metal();
     for (auto& p : placeholders) p.releaseBuffer();
 
-    return [placeholders, inner_outputs, stage_io](const std::vector<matrix>& inputs) mutable -> std::vector<matrix> {
+    return [placeholders, inner_outputs, stage_io, fn](const std::vector<matrix>& inputs) mutable -> std::vector<matrix> {
         for (auto& i : inputs) ensure_graph_ready(i);
         std::vector<matrix> fitted = check_and_stage_inputs(inputs, placeholders, stage_io);
 
@@ -1202,7 +1203,7 @@ std::function<std::vector<matrix>(const std::vector<matrix>&)> matrix::multi_jit
 
         std::vector<MultiInputCompilePrimitive*> prims;
         for (size_t i = 0; i < outer_outputs.size(); i++) {
-            prims.push_back(new MultiInputCompilePrimitive(fitted, placeholders, inner_outputs, outer_outputs, (int)i));
+            prims.push_back(new MultiInputCompilePrimitive(fitted, placeholders, inner_outputs, outer_outputs, (int)i, fn));
         }
 
         // Patch the tape pointers on the local outer_outputs and the copies stored inside the primitives
@@ -1224,18 +1225,19 @@ std::function<std::vector<matrix>(const std::vector<matrix>&)> matrix::multi_jit
 
 std::function<matrix(const matrix&)> matrix::jit_graph_gpu(std::function<matrix(matrix)> func, const matrix& sample, bool stage_io) {
     matrix placeholder = make_jit_placeholder(sample, stage_io);
-    matrix output = check_and_stage_output(func(placeholder), stage_io);
+    auto fn = std::make_shared<std::function<matrix(matrix)>>(std::move(func));
+    matrix output = check_and_stage_output((*fn)(placeholder), stage_io);
     output.compile_metal();
     placeholder.releaseBuffer();
     
-    return [placeholder, output, stage_io](const matrix& input) mutable -> matrix {
+    return [placeholder, output, stage_io, fn](const matrix& input) mutable -> matrix {
         ensure_graph_ready(input);
         matrix fitted = check_and_stage_input(input, placeholder, stage_io);
         matrix returnable_output(output.dims, output.type);
         returnable_output.set_array_desc(output.array_desc);
         returnable_output.total_size = output.total_size;
         returnable_output.flags = output.flags;
-        returnable_output.tape = new CompiledNodePrimitive(fitted, placeholder, output);
+        returnable_output.tape = new CompiledNodePrimitive(fitted, placeholder, output, fn);
         return returnable_output;
     };
 }
@@ -1384,7 +1386,7 @@ std::function<matrix(const std::vector<matrix>&)> matrix::laplacian(std::functio
     };
 }
 
-std::vector<matrix> matrix::build_grad_graph(std::vector<matrix>& output_nodes, std::vector<matrix>& sample_input_nodes) {
+std::vector<matrix> matrix::build_grad_graph(std::vector<matrix>& output_nodes, std::vector<matrix>& sample_input_nodes, const std::vector<matrix>& output_grads) {
     // Pointers to the graph's own matrices (the output, and the primitives' input members via
     // input_at()): get_inputs() would copy every handle, a vector allocation plus refcount atomics.
     std::vector<matrix*> topo;
@@ -1422,10 +1424,11 @@ std::vector<matrix> matrix::build_grad_graph(std::vector<matrix>& output_nodes, 
         topo.push_back(&m);
     };
     
-    for (auto& output_node : output_nodes) {
+    for (size_t i = 0; i < output_nodes.size(); i++) {
+        matrix& output_node = output_nodes[i];
         dfs(output_node);
         if (depends[get_id(output_node)])
-            grads.insert({get_id(output_node), output_node.ones()});
+            grads.insert({get_id(output_node), output_grads.empty() ? output_node.ones() : output_grads[i]});
     }
     
     

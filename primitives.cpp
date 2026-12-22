@@ -4068,13 +4068,15 @@ public:
 };
 
 
+
 class CompiledNodePrimitive : public Primitive {
 public:
     matrix outer_input;
     matrix sample_parameter;
     matrix output_graph;
+    std::shared_ptr<std::function<matrix(matrix)>> func;   // what output_graph was traced from, for vjp
 
-    CompiledNodePrimitive(matrix& outer_input, matrix& sample_parameter, matrix& output_graph) : outer_input(ensure_graph_ready(outer_input)), sample_parameter(sample_parameter), output_graph(output_graph) {
+    CompiledNodePrimitive(matrix& outer_input, matrix& sample_parameter, matrix& output_graph, std::shared_ptr<std::function<matrix(matrix)>> func) : outer_input(ensure_graph_ready(outer_input)), sample_parameter(sample_parameter), output_graph(output_graph), func(std::move(func)) {
     }
     
     
@@ -4186,9 +4188,12 @@ public:
     }
 
 
+    // Traces func again on the real input and differentiates that plain graph. output_graph can't be
+    // differentiated in place: its nodes write into the last call's buffers.
     std::vector<matrix> vjp(matrix& grad_out) override {
-        // a is vector a.reshape=>c soo J = (dc/da) and for reshape we didnt change anything so its 1 so J = 1 reshaped
-        return { grad_out };
+        std::vector<matrix> args = {matrix::copy(outer_input)};
+        std::vector<matrix> outputs = {(*func)(args[0])};
+        return matrix::build_grad_graph(outputs, args, {grad_out});
     }
     matrix jvp(std::vector<matrix>& tangents) override {
         // a is vector a.reshape=>c soo J = (dc/da) and for reshape we didnt change anything so its 1 so J = 1 reshaped
@@ -4241,10 +4246,10 @@ public:
     };
     matrix vmap(std::function<matrix(const matrix &)> func, std::vector<int> in_axis) override { return matrix(0, dtype::UInt8); }
     std::vector<matrix> get_inputs() override {
-        return {};
+        return {outer_input};
     }
-    uint32_t num_inputs() const override { return 0; }
-    matrix& input_at(uint32_t i) override { throw std::out_of_range("primitive has no inputs"); }
+    uint32_t num_inputs() const override { return 1; }
+    matrix& input_at(uint32_t i) override { return outer_input; }
 };
 
 
@@ -4258,9 +4263,10 @@ public:
     std::vector<matrix> outer_outputs;
     int output_index;
     std::vector<MultiInputCompilePrimitive*> siblings;
+    std::shared_ptr<std::function<std::vector<matrix>(std::vector<matrix>)>> func;   // as in CompiledNodePrimitive
 
-    MultiInputCompilePrimitive(std::vector<matrix>& outer_inputs, std::vector<matrix>& sample_inputs, std::vector<matrix>& inner_outputs, std::vector<matrix>& outer_outputs, int output_index)
-        : outer_inputs(ensure_graph_ready(outer_inputs)), sample_inputs(sample_inputs), inner_outputs(inner_outputs), outer_outputs(outer_outputs), output_index(output_index) {
+    MultiInputCompilePrimitive(std::vector<matrix>& outer_inputs, std::vector<matrix>& sample_inputs, std::vector<matrix>& inner_outputs, std::vector<matrix>& outer_outputs, int output_index, std::shared_ptr<std::function<std::vector<matrix>(std::vector<matrix>)>> func)
+        : outer_inputs(ensure_graph_ready(outer_inputs)), sample_inputs(sample_inputs), inner_outputs(inner_outputs), outer_outputs(outer_outputs), output_index(output_index), func(std::move(func)) {
     }
 
     ~MultiInputCompilePrimitive() {
@@ -4420,7 +4426,14 @@ public:
 
     }
 
-    std::vector<matrix> vjp(matrix& grad_out) override { return {}; }
+    // This output's share only: build_grad_graph adds up the siblings'.
+    std::vector<matrix> vjp(matrix& grad_out) override {
+        std::vector<matrix> args;   // a node each, as in value_and_grad
+        args.reserve(outer_inputs.size());
+        for (auto& in : outer_inputs) args.push_back(matrix::copy(in));
+        std::vector<matrix> outputs = {(*func)(args)[output_index]};
+        return matrix::build_grad_graph(outputs, args, {grad_out});
+    }
     matrix jvp(std::vector<matrix>& tangents) override { return matrix(0, dtype::UInt8); }
 // Converts dirty=true into evaluated=false along every path leading to a dirty node,
     // then resets dirty. This is needed because nodes only know their parents, not their
